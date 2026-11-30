@@ -244,6 +244,8 @@ can be cited directly. This repository is the shared companion, linked from ever
 | Oracle Drawdown | [10.5281/zenodo.22981797](https://doi.org/10.5281/zenodo.22981797) |
 | Laundered Vantage | [10.5281/zenodo.22986082](https://doi.org/10.5281/zenodo.22986082) |
 | Transitive Egress | [10.5281/zenodo.23000649](https://doi.org/10.5281/zenodo.23000649) |
+| Bearer Authorship | [10.5281/zenodo.24691333](https://doi.org/10.5281/zenodo.24691333) |
+| Served As Given | [10.5281/zenodo.24693415](https://doi.org/10.5281/zenodo.24693415) |
 
 Cite the concept DOI to reference the newest revision of a given paper. **The DOIs in this table are concept DOIs, verified against the Zenodo API on 2026-09-04.** They are not the version DOIs, which differ by one and which an earlier revision of this table listed by mistake for Borrowed Trust. To cite the
 detection content itself rather than an analysis, cite this repository and the release tag.
