@@ -1,0 +1,78 @@
+{
+  "title": "Bearer Authorship: A Detection Engineering Analysis of Stolen Developer Tokens Against Source Repositories, and Why the Evidence Can Expire Before the Incident Is Found",
+  "upload_type": "publication",
+  "publication_type": "workingpaper",
+  "description": "<p>A detection engineering analysis of a class of intrusion: a developer or CI token, already stolen, used to read and write source repositories on GitHub. The current hook is SAP's reported GitHub incident of late November 2026, for which SAP has confirmed only &quot;suspicious activity&quot; and no technical account exists. The analysis therefore rests on five incidents whose own accounts carry forensic detail: Grafana Labs' May 2026 post-incident review, Aikido's November 2026 research on the wfx-loot campaign, the 2025 tj-actions and reviewdog compromise, the 2025 Nx &quot;s1ngularity&quot; compromise, and Salesloft's 2025 GitHub access.</p><p>It names the structural cause <strong>bearer authorship</strong>: a bearer token makes whoever holds it the author of record, so nothing in the platform's telemetry distinguishes the owner, a thief, a script or an AI agent using the same token. Consequences: detection must be behavioural; whether an AI agent was involved, at SAP or anywhere in this class, cannot be settled from GitHub's logs; and credential rotation judged by inventory can be wrong, as Grafana's own review states (&quot;We missed one.&quot;).</p><p>Detections are ranked by whether they watch something the attacker must do. Writes to the build and release path rank first; per-token repository breadth second, with the documented caveat that Enterprise Cloud keeps Git events for seven days through the REST API and streaming is not retroactive. The paper states what this class makes undetectable, what actually found each incident (in no primary was it the victim's own GitHub audit telemetry), what would falsify the argument, and what the authors are not claiming, including that SAP was breached as reported or that AI agents were or were not involved.</p><p>Companion detection content (Sigma, KQL, SPL) is in <a href=\"https://github.com/saluca-labs/detection-content\">saluca-labs/detection-content</a>, campaign 2026-11-stolen-token-repo-write, under Apache-2.0.</p>",
+  "creators": [
+    {
+      "name": "Ruvalcaba, Cristian",
+      "affiliation": "Saluca LLC"
+    },
+    {
+      "name": "Saluca Agentic AI Research Team",
+      "affiliation": "Saluca LLC"
+    }
+  ],
+  "keywords": [
+    "detection engineering",
+    "software supply chain",
+    "github",
+    "access tokens",
+    "audit logging",
+    "ci/cd security",
+    "credential rotation",
+    "sigma rules",
+    "threat detection",
+    "blue team",
+    "incident response",
+    "agentic ai security"
+  ],
+  "license": "cc-by-4.0",
+  "access_right": "open",
+  "version": "1.0",
+  "publication_date": "2026-11-30",
+  "communities": [
+    {
+      "identifier": "saluca"
+    }
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "10.5281/zenodo.21770780",
+      "relation": "references",
+      "resource_type": "publication-workingpaper",
+      "scheme": "doi"
+    },
+    {
+      "identifier": "https://grafana.com/blog/post-incident-review-for-tanstack-npm-supply-chain-ransom-incident/",
+      "relation": "references",
+      "resource_type": "publication-report",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://github.com/advisories/GHSA-mrrh-fwg8-r2c3",
+      "relation": "references",
+      "resource_type": "publication-report",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://github.com/nrwl/nx/security/advisories/GHSA-cxm3-wv7p-598c",
+      "relation": "references",
+      "resource_type": "publication-report",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://github.com/advisories/GHSA-pvw4-cvr4-97p8",
+      "relation": "references",
+      "resource_type": "publication-report",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://github.com/saluca-labs/detection-content",
+      "relation": "isSupplementedBy",
+      "resource_type": "software",
+      "scheme": "url"
+    }
+  ],
+  "notes": "Working paper. The text is CC-BY-4.0; the detection content and tooling are Apache-2.0 per the repository LICENSE. Current to 30 November 2026. PROVENANCE: SAP facts are SAP statements to the press or reporting, labelled at point of use; Der Spiegel's article body (paywalled) was not read; Salesloft's primary could not be retrieved and is quoted via SecurityWeek. The authors had no victim forensic artifacts, reproduced nothing and detonated nothing. Sigma is syntax-validated (sigma-cli 4.1.0); KQL and SPL are authored and not executed; no rule has been run against GitHub audit data. One platform claim is untested: whether deleting a workflow run removes its creation event from the audit log; the P3 ranking is conditional on it. Related identifier 10.5281/zenodo.21770780 is a CONCEPT DOI, verified against the Zenodo API on 2026-11-30. Prepared with AI assistance (Anthropic Claude); two cases discussed name Claude, which the paper discloses. The analysis, ranking, falsification criteria and limitations are authored and reviewed by the named human author, who is responsible for the claims."
+}

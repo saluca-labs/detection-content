@@ -1,0 +1,132 @@
+# Sigma - P1. Per-credential repository breadth.
+#
+# WHAT IT CATCHES. One credential reading many repositories in a short window. Grafana: the
+# attacker "utilized that overlooked credential to clone our entire repository collection".
+# Salesloft: "download content from multiple repositories". SAP Granite as reported (copying code),
+# which is reporting only.
+#
+# WHY IT RANKS BELOW P0. Copying is the harm that reaches only the victim; modification reaches
+# customers. And it REQUIRES STREAMING ALREADY RUNNING. GitHub Docs: "For GitHub Enterprise Cloud,
+# access Git events via the REST API only with 7-day retention." Streaming keeps Git events "for
+# activity from the time the stream is enabled onwards". Turn it on before you need it.
+#
+# GROUP BY hashed_token, NOT ACTOR. hashed_token is "SHA-256 hash of the token used for
+# authentication" (GitHub Docs). Grouping by token separates a developer's laptop token from a
+# leaked CI token under the same account, and lets you exclude a known mirroring token without
+# excluding its owner. Token data on Git events is PUBLIC PREVIEW and may change; the second
+# correlation groups by actor as the fallback.
+#
+# THE THRESHOLD IS ILLUSTRATIVE. 25 distinct repositories in an hour is a guess. The real rule is
+# "more than this token's own history", which Sigma cannot express; that is KQL Q1a and SPL S1a,
+# against a 30-day per-token baseline.
+#
+# NOT VERIFIED: whether anonymous clones of PUBLIC repositories produce git.clone in your log, and
+# whether repo.download_zip covers tarball and API archive downloads. A quiet result does not mean
+# nobody copied public code.
+#
+# ATT&CK (inferred): T1213.003 Data from Information Repositories: Code Repositories;
+# T1550.001 Use Alternate Authentication Material: Application Access Token.
+#
+# Ref: https://grafana.com/blog/post-incident-review-for-tanstack-npm-supply-chain-ransom-incident/
+# Ref: https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/identifying-audit-log-events-performed-by-an-access-token
+# Author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team, 2026-11-30
+
+title: GitHub Repository Read Event (Clone, Fetch Or Archive Download)
+id: 7a5291dd-11a4-4e12-bdf8-b2f83683ec96
+status: experimental
+description: |
+  Base rule for the P1 correlations. A repository was cloned, fetched or downloaded as an archive.
+
+  Not deployable on its own: every developer and CI job produces these. Used by the correlations
+  below, and by KQL Q1 and SPL S1.
+references:
+    - https://grafana.com/blog/post-incident-review-for-tanstack-npm-supply-chain-ransom-incident/
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.collection
+    - attack.t1213.003
+    - detection.threat-hunting
+logsource:
+    product: github
+    service: audit
+    definition: |
+      Requirements: GitHub Enterprise Cloud audit log streaming with Git events. Git events are not
+      in the web UI and have 7-day retention via the REST API; streaming keeps them only from when
+      it is enabled.
+detection:
+    selection:
+        action:
+            - 'git.clone'
+            - 'git.fetch'
+            - 'repo.download_zip'
+    condition: selection
+falsepositives:
+    - Every clone and fetch in the organisation. This is a base rule; do not alert on it.
+level: informational
+---
+title: One Token Read Many Distinct Repositories Within An Hour
+id: 8b80f193-9ad3-4928-9201-436057d94c26
+status: experimental
+description: |
+  A single credential, identified by hashed_token, cloned, fetched or downloaded 25 or more
+  distinct repositories within one hour. The Grafana pattern ("clone our entire repository
+  collection") from the defender's side.
+
+  HUNT until the threshold is replaced by the per-token baseline in KQL Q1a or SPL S1a.
+references:
+    - https://grafana.com/blog/post-incident-review-for-tanstack-npm-supply-chain-ransom-incident/
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.collection
+    - attack.t1213.003
+    - attack.stealth
+    - attack.t1550.001
+correlation:
+    type: value_count
+    rules:
+        - 7a5291dd-11a4-4e12-bdf8-b2f83683ec96
+    group-by:
+        - hashed_token
+    timespan: 1h
+    condition:
+        field: repo
+        gte: 25
+falsepositives:
+    - Backup, mirroring, code search and dependency-scanning services that clone every repository
+      on a schedule. Exclude their token hashes specifically, not their owners.
+    - A developer's fresh machine setup or a monorepo bootstrap script that clones a whole team's
+      repositories once.
+    - Organisation-wide CI that checks out many repositories in one job.
+level: medium
+---
+title: One Actor Read Many Distinct Repositories Within An Hour
+id: d156dcde-e201-42b7-8275-3f5135178314
+status: experimental
+description: |
+  Fallback for P1 when hashed_token is absent (it is public preview on Git events). One actor
+  cloned, fetched or downloaded 25 or more distinct repositories within one hour.
+
+  HUNT. Weaker than the per-token form, because it merges all of an identity's tokens.
+references:
+    - https://grafana.com/blog/post-incident-review-for-tanstack-npm-supply-chain-ransom-incident/
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.collection
+    - attack.t1213.003
+correlation:
+    type: value_count
+    rules:
+        - 7a5291dd-11a4-4e12-bdf8-b2f83683ec96
+    group-by:
+        - actor
+    timespan: 1h
+    condition:
+        field: repo
+        gte: 25
+falsepositives:
+    - The same services as the per-token rule, under their service account names.
+    - Platform and release engineers whose job spans many repositories.
+level: low

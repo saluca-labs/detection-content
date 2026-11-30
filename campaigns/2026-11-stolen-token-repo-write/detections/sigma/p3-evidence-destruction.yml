@@ -1,0 +1,152 @@
+# Sigma - P3. Evidence destruction in GitHub Actions.
+#
+# THE DOCUMENTED CASE. Aikido, wfx-loot, November 2026: changes reverted "within at most one
+# minute", and the workflow run and its logs deleted. "A missing run number in the workflow's
+# history is often the only trace." The attacker erased the artifact defenders normally look at.
+#
+# WHAT IS AND IS NOT KNOWN. GitHub Docs list workflows.delete_workflow_run ("A workflow run was
+# deleted."), checks.delete_logs, artifact.destroy and actions_cache.delete as audit events. Docs do
+# NOT say whether deleting a run leaves its workflows.created_workflow_run entry in the audit log,
+# and we could not test it (our organisation is on the Team plan, which has no audit log API). So
+# these rules key on the DELETION events themselves, which exist whether or not the creation event
+# survives, and the run-number gap (KQL Q3b, SPL S3b) keys on the Actions API run history, which
+# does not depend on the audit log at all.
+#
+# ALERT for run and log deletion: rare in normal operation in most organisations. HUNT for artifact
+# and cache deletion: retention tooling and cache churn produce them.
+#
+# The add-then-revert pattern ("reverted within at most one minute") needs commit data and is KQL
+# Q3c and SPL S3c.
+#
+# ATT&CK (inferred): T1070 Indicator Removal.
+#
+# Ref: https://www.aikido.dev/blog/compromised-github-accounts-push-ci-secret-stealer-to-tens-of-thousands-of-repositories
+# Ref: https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/audit-log-events-for-your-organization
+# Author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team, 2026-11-30
+
+title: GitHub Actions Workflow Run Or Its Logs Deleted
+id: 774ed0d8-e889-4926-a571-076eeba21833
+status: experimental
+description: |
+  A workflow run was deleted, or a run's logs were deleted. Deleting the run is how the log content
+  of a malicious run is destroyed; the deletion event is what remains.
+
+  ALERT. Rare in normal operation in most organisations. Review who deleted, which repository, and
+  whether a build-path write (P0) preceded it.
+references:
+    - https://www.aikido.dev/blog/compromised-github-accounts-push-ci-secret-stealer-to-tens-of-thousands-of-repositories
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.stealth
+    - attack.t1070
+logsource:
+    product: github
+    service: audit
+    definition: |
+      Requirements: GitHub audit log via streaming, export or REST API.
+detection:
+    selection:
+        action:
+            - 'workflows.delete_workflow_run'
+            - 'checks.delete_logs'
+    condition: selection
+falsepositives:
+    - Administrators removing runs that printed a secret by mistake, which is a legitimate and
+      recommended response. Confirm with the actor.
+    - Cleanup scripts that delete old runs instead of relying on retention settings. Identify them
+      by actor and token hash and exclude them narrowly.
+level: high
+---
+title: GitHub Actions Artifact Or Cache Deleted
+id: 047d5614-63ec-434c-bd72-070fef84b68e
+status: experimental
+description: |
+  A workflow artifact was destroyed or an Actions cache entry was deleted. Either can remove
+  evidence of what a run produced.
+
+  HUNT. Whether automatic retention and cache eviction produce these events, and under which actor,
+  was not checked; expect routine volume until you have looked.
+references:
+    - https://www.aikido.dev/blog/compromised-github-accounts-push-ci-secret-stealer-to-tens-of-thousands-of-repositories
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.stealth
+    - attack.t1070
+    - detection.threat-hunting
+logsource:
+    product: github
+    service: audit
+detection:
+    selection:
+        action:
+            - 'artifact.destroy'
+            - 'actions_cache.delete'
+    condition: selection
+falsepositives:
+    - Workflows that delete their own artifacts or caches as a final step, and housekeeping
+      actions that prune caches. Common in large repositories.
+level: low
+---
+title: GitHub Push Event
+id: 75bd0cf3-24b7-4849-be91-cd27d5a61fab
+status: experimental
+description: |
+  Base rule for the correlation below. Changes were pushed to a repository. git.push records the
+  authenticated identity as the actor, not the commit author.
+
+  Not deployable on its own.
+references:
+    - https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/audit-log-events-for-your-organization
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.stealth
+    - attack.t1550.001
+    - detection.threat-hunting
+logsource:
+    product: github
+    service: audit
+    definition: |
+      Requirements: Git events via audit log streaming or export. REST access to Git events has
+      7-day retention on GitHub Enterprise Cloud.
+detection:
+    selection:
+        action: 'git.push'
+    condition: selection
+falsepositives:
+    - Every push. This is a base rule; do not alert on it.
+level: informational
+---
+title: Push Followed By Workflow Run Deletion By The Same Actor
+id: 384a0309-d176-4031-be0a-765d854fd14c
+status: experimental
+description: |
+  The same actor pushed to a repository and then, within 30 minutes, deleted a workflow run or its
+  logs in that repository. Write, execute, erase: the wfx-loot sequence as far as the audit log
+  shows it.
+
+  ALERT. A legitimate actor who pushes a mistake that leaks a secret into a log and then deletes the
+  run produces the same sequence; that is worth a conversation too.
+references:
+    - https://www.aikido.dev/blog/compromised-github-accounts-push-ci-secret-stealer-to-tens-of-thousands-of-repositories
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.stealth
+    - attack.t1070
+correlation:
+    type: temporal_ordered
+    rules:
+        - 75bd0cf3-24b7-4849-be91-cd27d5a61fab
+        - 774ed0d8-e889-4926-a571-076eeba21833
+    group-by:
+        - actor
+        - repo
+    timespan: 30m
+    generate: true
+falsepositives:
+    - A developer who pushed a change that printed a secret, saw it in the log and deleted the run.
+      The correct response, and still worth confirming.
+level: high

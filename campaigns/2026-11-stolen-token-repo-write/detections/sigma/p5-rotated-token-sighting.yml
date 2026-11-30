@@ -1,0 +1,66 @@
+# Sigma - P5. Rotation verified by observation.
+#
+# THE SENTENCE THIS ANSWERS. Grafana Labs, about its own rotation: "At the time, we believed we had
+# successfully rotated every credential involved in this incident. We missed one. ... the data we
+# had at the time simply led us to believe our rotation was exhaustive. We were mistaken." The
+# overlooked credential was then used "to clone our entire repository collection".
+#
+# THE INVERSION. A rotation is normally checked against an inventory: here is the list of tokens,
+# each one revoked. The inventory is the thing that was wrong. This rule checks the rotation against
+# OBSERVED USE instead: any token whose hash is on the rotated list, seen in the audit log at all,
+# means the rotation did not take, or the list was wrong.
+#
+# HOW TO FILL THE PLACEHOLDER. hashed_token is "SHA-256 hash of the token used for authentication"
+# (GitHub Docs), base64-encoded. At rotation time, hash each revoked token locally the same way and
+# put only the hashes in your SIEM (never the token values). The %rotated_token_hashes% placeholder
+# is expanded by your Sigma pipeline from that list. Keep the rule running for at least 30 days.
+#
+# THE SECOND HALF, which Sigma cannot express: tokens of the affected identities that were in use
+# BEFORE the rotation time and are still in use AFTER it. That needs no list of hashes at all, only
+# the rotation time and the identities, and it catches the token nobody knew about. It is KQL Q5b
+# and SPL S5b, and it is the more important query.
+#
+# ALERT. A rotated token should never authenticate again.
+#
+# ATT&CK (inferred): T1550.001 Use Alternate Authentication Material: Application Access Token.
+#
+# Ref: https://grafana.com/blog/post-incident-review-for-tanstack-npm-supply-chain-ransom-incident/
+# Ref: https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/identifying-audit-log-events-performed-by-an-access-token
+# Author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team, 2026-11-30
+
+title: Rotated GitHub Token Seen In The Audit Log
+id: 693787b2-f609-4d44-8984-db0a7103f1b7
+status: experimental
+description: |
+  An audit log event was authenticated by a token whose hash is on your list of rotated (revoked)
+  tokens. Either revocation did not take effect, or the hash list does not match what was revoked.
+
+  ALERT. Fill the placeholder with the base64 SHA-256 hashes of every token you revoked, computed
+  locally. Events before each token's rotation time are expected; scope the search to after the
+  rotation, or use KQL Q5a / SPL S5a, which compare against the rotation time per token.
+references:
+    - https://grafana.com/blog/post-incident-review-for-tanstack-npm-supply-chain-ransom-incident/
+    - https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/identifying-audit-log-events-performed-by-an-access-token
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.stealth
+    - attack.lateral-movement
+    - attack.t1550.001
+logsource:
+    product: github
+    service: audit
+    definition: |
+      Requirements: GitHub Enterprise Cloud audit log streaming or export with token data.
+      hashed_token on Git events is public preview.
+detection:
+    selection:
+        hashed_token|expand: '%rotated_token_hashes%'
+    condition: selection
+falsepositives:
+    - Events from before the token's rotation time, if the rule is run over history. Scope the time
+      range to after the rotation.
+    - A hash list built from the wrong encoding (hex instead of base64, or URI-escaped as for the
+      REST search) will match nothing, which is a silent failure rather than a false positive. Test
+      the list with one token you have just used before trusting a quiet result.
+level: high

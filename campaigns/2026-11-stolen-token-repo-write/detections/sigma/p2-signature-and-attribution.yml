@@ -1,0 +1,93 @@
+# Sigma - P2. Signature enforcement as a tripwire, and unsigned writes to release branches.
+#
+# THE CHEAP DETECTION IS A CONFIGURATION. Require signed commits on release branches. A stolen
+# token can push, but it cannot produce a signature from a key it does not hold, so the push is
+# rejected, and the rejection is an audit event: protected_branch.rejected_ref_update (GitHub Docs).
+# That turns the attack into an alert for free, at the cost of making every developer sign.
+#
+# THE DOCUMENTED CASE. SAP cap-js, April 2026: two commits to workflow files, both "verified:
+# false, reason unsigned", author and committer `claude <claude@users.noreply.github.com>`. The
+# author string is free text written by the client. It proves nothing about which tool or
+# credential pushed; GitHub records the authenticated pusher as the actor on git.push. NOTHING HERE
+# CAN IDENTIFY AN AI AGENT. Whether a signature rule applied to that branch is unknown to us.
+#
+# The author-versus-pusher comparison needs a join between commit data and git.push, which Sigma
+# cannot express. It is KQL Q2b and SPL S2b.
+#
+# ATT&CK (inferred): T1195.002 Compromise Software Supply Chain; T1550.001 Application Access Token.
+#
+# Ref: https://github.com/advisories/GHSA-pvw4-cvr4-97p8
+# Ref: https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/audit-log-events-for-your-organization
+# Author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team, 2026-11-30
+
+title: GitHub Protected Branch Rejected A Ref Update
+id: edc46bd4-3d29-47e1-bccc-dae58f8c5c34
+status: experimental
+description: |
+  A push to a protected branch was rejected by branch protection. Where signed commits are required
+  on release branches, this is what a stolen token pushing unsigned commits produces.
+
+  ALERT where signing has been required long enough that developers rarely trip it; HUNT in the
+  first weeks after enabling signing, when honest mistakes dominate.
+references:
+    - https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/audit-log-events-for-your-organization
+    - https://github.com/advisories/GHSA-pvw4-cvr4-97p8
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.initial-access
+    - attack.t1195.002
+logsource:
+    product: github
+    service: audit
+    definition: |
+      Requirements: GitHub audit log via streaming, export or REST API. Branch protection or a
+      ruleset requiring signed commits on the branches you care about.
+detection:
+    selection:
+        action: 'protected_branch.rejected_ref_update'
+    condition: selection
+falsepositives:
+    - Developers pushing directly to a protected branch out of habit, or with signing misconfigured
+      on a new machine. Repeated rejections for one developer after a laptop change are this.
+    - Rejections for reasons other than signatures (required status checks, force-push rules). The
+      event as documented does not say which rule rejected it; check the branch configuration.
+level: medium
+---
+title: Unsigned Commit On A Release Branch
+id: 670918e1-3cd6-4693-ab56-b29c9de9f751
+status: experimental
+description: |
+  A commit on a release or default branch is not signature-verified. In an organisation that signs
+  release work, an unsigned commit there means either a gap in enforcement or a writer without the
+  key.
+
+  HUNT. Many organisations do not sign at all; in those this rule is an inventory, not a signal.
+references:
+    - https://github.com/advisories/GHSA-pvw4-cvr4-97p8
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.initial-access
+    - attack.t1195.002
+    - detection.threat-hunting
+logsource:
+    product: github
+    service: commit_files
+    definition: |
+      Pack-defined, not a GitHub log. One record per (commit, file path) from the REST Commits API,
+      with signature_verified taken from the commit's verification status.
+detection:
+    selection_unsigned:
+        signature_verified: 'false'
+    selection_branch:
+        - ref|startswith: 'refs/heads/release'
+        - ref:
+            - 'refs/heads/main'
+            - 'refs/heads/master'
+    condition: selection_unsigned and selection_branch
+falsepositives:
+    - Organisations or repositories that do not sign commits.
+    - Merge commits created by tooling that does not sign, and commits imported from another
+      history. Check the committer before escalating.
+level: low

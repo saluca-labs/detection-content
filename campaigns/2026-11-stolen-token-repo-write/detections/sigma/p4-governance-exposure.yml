@@ -1,0 +1,184 @@
+# Sigma - P4. Governance and exposure changes.
+#
+# Low cost, well covered elsewhere (SigmaHQ already ships several github audit rules), so this file
+# is brief and only holds the events the documented cases touched:
+#   Nx s1ngularity: harvested developer tokens flipped private repositories public, in bulk
+#     ("over 400 users/organizations impacted, and over 5500 repositories", Wiz).
+#   Salesloft: "add a guest user and establish workflows".
+#   wfx-loot and tj-actions: a writer who can push wants branch protection out of the way.
+#
+# repo.access IS EVERY VISIBILITY CHANGE. GitHub Docs describe it as a visibility change; the field
+# that would say "to public" was not verified, so these rules cannot filter on direction. The burst
+# correlation is the useful form.
+#
+# LEFT OUT: self-hosted runner registration (Shai-Hulud 2.0). No runner-registration event name was
+# found in the GitHub Docs pages we checked. We do not guess event names.
+#
+# ATT&CK (inferred): T1685 Disable or Modify Tools (ATT&CK v19 Defense Impairment) (branch protection);
+# T1098 Account Manipulation (membership); T1213.003 Code Repositories (exposure).
+#
+# Ref: https://www.wiz.io/blog/s1ngularity-supply-chain-attack
+# Ref: https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/audit-log-events-for-your-organization
+# Author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team, 2026-11-30
+
+title: GitHub Branch Protection Or Ruleset Weakened
+id: be4e25f0-8c2d-4ca1-ac72-aafd4f08a45d
+status: experimental
+description: |
+  Branch protection was removed or overridden, the signature or force-push requirement changed, or a
+  repository ruleset was updated or deleted.
+
+  ALERT for policy_override and destroy on release branches; HUNT for the update events, which
+  include tightening as well as loosening (the event name does not say which direction).
+references:
+    - https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/audit-log-events-for-your-organization
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.defense-impairment
+    - attack.t1685
+logsource:
+    product: github
+    service: audit
+detection:
+    selection:
+        action:
+            - 'protected_branch.destroy'
+            - 'protected_branch.policy_override'
+            - 'protected_branch.update_signature_requirement_enforcement_level'
+            - 'protected_branch.update_allow_force_pushes_enforcement_level'
+            - 'repository_ruleset.update'
+            - 'repository_ruleset.destroy'
+    condition: selection
+falsepositives:
+    - Repository administrators restructuring protection, migrating from branch protection to
+      rulesets, or overriding a requirement for an emergency fix. Expect these around releases.
+level: medium
+---
+title: GitHub Repository Visibility Changed
+id: affb257c-4552-454b-ba3d-61142d05831a
+status: experimental
+description: |
+  Base rule and inventory. A repository's visibility changed (repo.access). Direction is not
+  filtered because the field carrying it was not verified.
+
+  HUNT on its own; see the burst correlation below.
+references:
+    - https://www.wiz.io/blog/s1ngularity-supply-chain-attack
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.collection
+    - attack.t1213.003
+    - detection.threat-hunting
+logsource:
+    product: github
+    service: audit
+detection:
+    selection:
+        action: 'repo.access'
+    condition: selection
+falsepositives:
+    - Open-sourcing a project, or making a public repository private during a clean-up. Both are
+      deliberate and usually announced.
+level: low
+---
+title: Burst Of Repository Visibility Changes By One Actor
+id: d5b00e65-247d-41ae-9000-fd522f0f2c39
+status: experimental
+description: |
+  One actor changed the visibility of five or more repositories within an hour. The Nx s1ngularity
+  second phase from the defender's side: harvested developer tokens used to flip private
+  repositories public in bulk.
+
+  ALERT. Organisations rarely change many repositories' visibility at once, and when they do it is
+  planned.
+references:
+    - https://www.wiz.io/blog/s1ngularity-supply-chain-attack
+    - https://github.com/nrwl/nx/security/advisories/GHSA-cxm3-wv7p-598c
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.collection
+    - attack.t1213.003
+correlation:
+    type: event_count
+    rules:
+        - affb257c-4552-454b-ba3d-61142d05831a
+    group-by:
+        - actor
+    timespan: 1h
+    condition:
+        gte: 5
+    generate: true
+falsepositives:
+    - A planned bulk open-sourcing or archival project run by one administrator.
+level: high
+---
+title: GitHub Repository Membership, Ownership Or App Access Changed
+id: 19cdf955-d708-4ff4-8660-2f81ccdd6bf4
+status: experimental
+description: |
+  A member was added to a repository, a repository was transferred out, a team was given a
+  repository, a repository was created, or a GitHub App was installed, granted more repositories or
+  had its permissions updated. Salesloft's "add a guest user" is the documented case for
+  membership; Shai-Hulud created repositories in victims' accounts.
+
+  HUNT. All of these are ordinary administration. Review the ones made by tokens (non-empty
+  hashed_token or programmatic_access_type) rather than through the web interface first.
+references:
+    - https://www.securityweek.com/salesloft-github-account-compromised-months-before-salesforce-attack/
+    - https://unit42.paloaltonetworks.com/npm-supply-chain-attack/
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.persistence
+    - attack.t1098
+    - detection.threat-hunting
+logsource:
+    product: github
+    service: audit
+detection:
+    selection:
+        action:
+            - 'repo.add_member'
+            - 'repo.transfer_outgoing'
+            - 'repo.create'
+            - 'team.add_repository'
+            - 'integration_installation.create'
+            - 'integration_installation.repositories_added'
+            - 'integration_installation.version_updated'
+    condition: selection
+falsepositives:
+    - Onboarding, team reorganisation and new projects. Volume scales with headcount.
+    - App updates that request new permissions after a vendor release.
+level: low
+---
+title: GitHub Secret Scanning Push Protection Bypassed
+id: d639cd64-e9af-4220-a81d-cf4680c9f850
+status: experimental
+description: |
+  A push containing a detected secret was allowed through by bypassing push protection.
+
+  HUNT, and a cheap one. Included because a writer with a stolen token who is planting credentials
+  or workflow material would meet push protection here. SigmaHQ has an equivalent rule; deploy one,
+  not both.
+references:
+    - https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/audit-log-events-for-your-organization
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.defense-impairment
+    - attack.t1685
+    - detection.threat-hunting
+logsource:
+    product: github
+    service: audit
+detection:
+    selection:
+        action: 'secret_scanning_push_protection.bypass'
+    condition: selection
+falsepositives:
+    - Developers marking test fixtures or revoked example credentials as false positives, which is
+      what the bypass is for.
+level: low

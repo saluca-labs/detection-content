@@ -1,0 +1,152 @@
+# Sigma - P0. Writes to the build and release path.
+#
+# WHY THIS IS RANKED FIRST. To turn a stolen write token into code execution or a publish
+# credential, the attacker has to change what the build runs. That step cannot be skipped. In the
+# documented cases: SAP cap-js (two unsigned commits to .github/workflows/release-please.yml and
+# others), wfx-loot (a workflow file, a build-audit workflow on a new branch, a helper script plus a
+# postinstall hook), Nx (publish.yml altered), Salesloft ("establish workflows"), Shai-Hulud 2.0 (a
+# workflow file written into victims' repositories). Five of the seven anchors.
+#
+# WHAT IT CANNOT SEE. The GitHub audit log records THAT a push happened (git.push) and who
+# authenticated, not which files it touched. This rule therefore reads a PACK-DEFINED logsource:
+# one record per (commit, file path) that your collector builds from the REST Commits API. The
+# field names (repo, ref, sha, path, signature_verified, author_email, committer_email) are ours,
+# not GitHub's. See the README schema.
+#
+# HUNT. Developers edit workflows, package.json and build scripts every day. On its own this is an
+# inventory of build-path changes, which is worth reviewing. The alerting forms are in the KQL and
+# SPL: (Q0a / S0a) a build-path write followed within minutes by workflows.created_workflow_run in
+# the same repository, and (Q0b / S0b) one pusher making build-path writes across many
+# repositories in a day, which is what a stolen token driven by a script looks like.
+#
+# DEVELOPER-TOOL CONFIGURATION. .claude/settings.json and .vscode/ are included because Wiz found
+# a repository-stored session hook used to run a script on developer machines in the April 2026
+# cap-js wave. That is a file that executes on checkout-and-open, the same class as an install hook.
+# It does NOT identify an AI agent and this rule makes no such claim.
+#
+# ATT&CK (inferred): T1195.002 Compromise Software Supply Chain; T1550.001 Application Access Token.
+#
+# Ref: https://www.aikido.dev/blog/compromised-github-accounts-push-ci-secret-stealer-to-tens-of-thousands-of-repositories
+# Ref: https://github.com/advisories/GHSA-pvw4-cvr4-97p8
+# Author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team, 2026-11-30
+
+title: Write To Build Or Release Path In A GitHub Repository
+id: 251da7c2-7c64-426a-a873-df99379807b8
+status: experimental
+description: |
+  A commit changed a file on the build and release path: a GitHub Actions workflow, a composite
+  action, release configuration, a package manifest that can carry install hooks, a common build
+  script, or repository-stored developer-tool configuration that can execute on a developer machine.
+
+  HUNT. Ordinary development produces these. Review them as an inventory; alert only on the
+  correlated forms in the KQL (Q0a, Q0b) and SPL (S0a, S0b).
+
+  Input is a pack-defined record per (commit, file) collected from the GitHub REST Commits API,
+  because the audit log's git.push does not carry the file list.
+references:
+    - https://www.aikido.dev/blog/compromised-github-accounts-push-ci-secret-stealer-to-tens-of-thousands-of-repositories
+    - https://github.com/advisories/GHSA-pvw4-cvr4-97p8
+    - https://github.com/nrwl/nx/security/advisories/GHSA-cxm3-wv7p-598c
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.initial-access
+    - attack.t1195.002
+    - attack.stealth
+    - attack.t1550.001
+    - detection.threat-hunting
+logsource:
+    product: github
+    service: commit_files
+    definition: |
+      Pack-defined, not a GitHub log. One record per (commit, file path), built by your collector
+      from the REST Commits API. Fields: repo, ref, sha, path, signature_verified, author_email,
+      committer_email.
+detection:
+    selection_workflow_or_action:
+        path|startswith:
+            - '.github/workflows/'
+            - '.github/actions/'
+    selection_action_definition:
+        path|endswith:
+            - '/action.yml'
+            - '/action.yaml'
+    selection_action_definition_root:
+        path:
+            - 'action.yml'
+            - 'action.yaml'
+    selection_release_config:
+        path|endswith:
+            - 'release-please-config.json'
+            - '.release-please-manifest.json'
+            - '.goreleaser.yml'
+            - '.goreleaser.yaml'
+            - '.releaserc'
+            - '.releaserc.json'
+            - '.releaserc.yml'
+    selection_install_hooks_and_build:
+        path|endswith:
+            - 'package.json'
+            - '.npmrc'
+            - 'setup.py'
+            - 'pyproject.toml'
+            - 'Makefile'
+            - 'build.gradle'
+            - 'build.gradle.kts'
+            - 'pom.xml'
+    selection_developer_tool_config:
+        path|startswith:
+            - '.claude/'
+            - '.vscode/'
+    condition: 1 of selection_*
+falsepositives:
+    - Every legitimate CI change, dependency bump (package.json and pyproject.toml change on most
+      dependency updates, so expect Dependabot and Renovate here) and release-tooling update.
+      Exclude bot authors only after P1 and P5 cover their tokens, since a stolen bot token is in
+      scope.
+    - Monorepos where package.json exists in every workspace; narrow selection_install_hooks_and_build to the
+      root manifest or drop it and rely on the workflow paths.
+level: low
+---
+# P0, sharper form. The same write, on a branch that is not a default or release branch. In
+# wfx-loot one payload variant arrived as a new workflow file on a freshly created branch, and a
+# workflow triggered on push runs from that branch without any review of the default branch.
+# Edit the filter to your own default and release branch names.
+title: Workflow File Written On A Non-Default Branch
+id: 918ab3d9-912e-45f8-9af5-a83df49225d6
+status: experimental
+description: |
+  A commit on a branch other than the default or release branches changed a file under
+  .github/workflows/. A workflow triggered on push runs from that branch, so this is the shortest
+  path from a write token to code execution with the repository's secrets.
+
+  HUNT. Feature-branch CI work looks exactly like this. Correlate with a workflow run on the same
+  branch within minutes (KQL Q0a, SPL S0a) before alerting.
+references:
+    - https://www.aikido.dev/blog/compromised-github-accounts-push-ci-secret-stealer-to-tens-of-thousands-of-repositories
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.execution
+    - attack.t1195.002
+    - detection.threat-hunting
+logsource:
+    product: github
+    service: commit_files
+    definition: |
+      Pack-defined, not a GitHub log. One record per (commit, file path) from the REST Commits API.
+detection:
+    selection:
+        path|startswith: '.github/workflows/'
+    filter_main_default_branches:
+        ref:
+            - 'refs/heads/main'
+            - 'refs/heads/master'
+    filter_main_release_branches:
+        ref|startswith: 'refs/heads/release'
+    condition: selection and not 1 of filter_main_*
+falsepositives:
+    - Developers changing CI on a feature branch before opening a pull request, which is normal
+      practice. Volume depends on how often your teams touch workflows.
+    - Repositories whose default branch is not main or master; add it to the filter.
+level: medium
