@@ -1,0 +1,87 @@
+# Sigma - published indicators. LEAST DURABLE PART OF THE PACK.
+#
+# Hosts published by the primaries for the November 2026 Optimizely incident: the main payload and
+# exfiltration host (Report URI, StepSecurity, Optimizely), the early test-phase injector
+# (StepSecurity, Optimizely) and iOS second-stage hosts (Optimizely; StepSecurity). Written live here
+# because a rule must match the real string; iocs/indicators.csv carries them defanged, as
+# published, with source and date.
+#
+# DECAY. The payload was rebuilt 26 times in one day; the main domain was put on clientHold at 00:37
+# UTC on 17 November and the injector at 03:37 UTC (Report URI). The next operator of this class will
+# not reuse them. Use for retrospective search of the 13-17 November 2026 window; a clean result is
+# not coverage. IP addresses are left in the CSV only: they are cloud addresses, likely reassigned.
+#
+# ATT&CK (inferred): T1189 Drive-by Compromise; T1041 Exfiltration Over C2 Channel.
+#
+# Ref: https://www.stepsecurity.io/blog/optimjack-optimizely-hosted-scripts-crypto-clipper-card-skimmer
+# Ref: https://www.optimizely.com/field-notes/articles/web-experimentation-security-incident-update
+# Author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team, 2026-11-30
+
+title: Published Optimizely Incident Hosts In CSP Violation Reports
+id: 21218bd4-43d9-48a7-9865-ff89355fc478
+status: experimental
+description: |
+  A CSP violation report names a host the primaries published for the November 2026 Optimizely Web
+  Experimentation incident: the browser blocked or reported a request to it from your page.
+
+  ALERT for retrospective search over 13 to 17 November 2026. Expect nothing after that window.
+references:
+    - https://www.stepsecurity.io/blog/optimjack-optimizely-hosted-scripts-crypto-clipper-card-skimmer
+    - https://www.optimizely.com/field-notes/articles/web-experimentation-security-incident-update
+    - https://blog.report-uri.com/worlds-largest-brands-infected-with-malware-via-optimizely/
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.initial-access
+    - attack.t1189
+    - attack.exfiltration
+    - attack.t1041
+logsource:
+    product: csp
+    service: violation_report
+    definition: Pack-defined normalisation. See d2-csp-script-violation.yml.
+detection:
+    selection:
+        blocked_url|contains:
+            - '1688360.cc'
+            - 'webshell.lol'
+            - '5vobauua3ojpklx.icu'
+            - 'eil786npto9u5bq.icu'
+            - 'ios-hack.icu'
+    condition: selection
+falsepositives:
+    - Security researchers and scanners reproducing the incident against their own pages.
+level: high
+---
+# The same hosts in web proxy logs, for operators whose staff browse their own affected pages
+# through a proxy. Shows that a browser behind the proxy contacted the host, not what it sent.
+title: Published Optimizely Incident Hosts In Web Proxy Logs
+id: fd8ea09d-bf0a-4c99-a31a-2906b9fed30a
+status: experimental
+description: |
+  A web proxy log names a host published for the November 2026 Optimizely Web Experimentation
+  incident.
+
+  ALERT for retrospective search over 13 to 17 November 2026. Expect nothing after that window.
+references:
+    - https://www.stepsecurity.io/blog/optimjack-optimizely-hosted-scripts-crypto-clipper-card-skimmer
+    - https://www.optimizely.com/field-notes/articles/web-experimentation-security-incident-update
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.initial-access
+    - attack.t1189
+logsource:
+    category: proxy
+detection:
+    selection:
+        cs-host|endswith:
+            - '1688360.cc'
+            - 'webshell.lol'
+            - '5vobauua3ojpklx.icu'
+            - 'eil786npto9u5bq.icu'
+            - 'ios-hack.icu'
+    condition: selection
+falsepositives:
+    - Threat intelligence and research staff visiting the hosts on purpose.
+level: high

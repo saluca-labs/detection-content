@@ -1,0 +1,20 @@
+# CSP template 02. Pages that carry a vendor script. ENFORCING, with reporting.
+#
+# Ranks: D2 (host-restricted script-src, no 'strict-dynamic', no 'unsafe-eval') and D3 (default-src
+# plus connect-src). Report URI, on the 24 of 256 measured hosts that blocked the Optimizely payload:
+# "What separated the 24 protected sites from the rest was a restrictive script-src." On the 17
+# "partial" sites: they "blocked card, cookie and screenshot theft because they restrict where the
+# page can send data."
+#
+# WHAT IT STOPS (proved in Chrome 158 by tests/csp_template_test.py, each against a control):
+#   - a script on an unlisted host, inserted by the allowed vendor script (a second stage)
+#   - eval of a string inside the allowed vendor script
+#   - requests from the allowed vendor script to an unlisted host, for the request classes tested
+#     (fetch, sendBeacon, an image load)
+# WHAT IT DOES NOT STOP: a change inside the vendor file that stays on allowed hosts, and anything
+# done entirely inside the page (the wallet-address swap). See "What you cannot detect here".
+#
+# Same placeholders and design rules as template 01. Deploy 01 first, read the reports for at least
+# a full release cycle of the vendor's features, then switch the header name.
+Reporting-Endpoints: csp="{{REPORT_ENDPOINT}}"
+Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-{{NONCE}}' {{VENDOR_SCRIPT}}; connect-src 'self' {{VENDOR_CONNECT}}; img-src 'self' data:; style-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; report-uri {{REPORT_ENDPOINT}}; report-to csp

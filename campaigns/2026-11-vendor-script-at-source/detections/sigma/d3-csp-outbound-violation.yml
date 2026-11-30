@@ -1,0 +1,79 @@
+# Sigma - D3 (P2). An enforcing policy stopped a page from sending a request to a host it does not
+# list.
+#
+# WHY. Report URI, on the 17 "partial" sites among 256 measured: they "blocked card, cookie and
+# screenshot theft because they restrict where the page can send data." When this fires on a page
+# whose own code you control, something on the page tried to talk to a host you never approved.
+# High precision when it fires.
+#
+# THE LESSON BUILT IN. connect-src alone does not govern every request a page can make; a policy
+# without default-src "cannot mitigate exfiltration" (CSP3 8.6). Harness test T4 (Chrome 158): with
+# connect-src 'self' only, one request class tested still left the browser; with default-src 'self'
+# it was blocked and reported under its own directive. So this rule watches every fetch directive
+# the templates set, not connect-src alone. It does not, and cannot, list request types CSP does not
+# govern; see the README.
+#
+# WHAT IT CANNOT SEE. A request to a host you allow. The in-page address swap (no request at all).
+#
+# ATT&CK (inferred): T1056.003 Web Portal Capture; T1539 Steal Web Session Cookie; T1041
+# Exfiltration Over C2 Channel.
+#
+# Ref: https://blog.report-uri.com/worlds-largest-brands-infected-with-malware-via-optimizely/
+# Ref: https://www.w3.org/TR/CSP3/
+# Author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team, 2026-11-30
+
+title: Enforced CSP Blocked An Outbound Request To An Unlisted Host
+id: cca6ea9f-1f23-4f75-ab3c-78313fb0aabe
+status: experimental
+description: |
+  An enforcing Content-Security-Policy blocked a request from the page to a host it does not list,
+  under connect-src, img-src, default-src or another fetch directive set by the pack's templates.
+
+  ALERT once the allowlist is settled. Strongest forms: a host never seen before, or one host
+  reported from many distinct pages or user agents in a short window (KQL Q3a-Q3b, SPL S3a-S3b).
+references:
+    - https://blog.report-uri.com/worlds-largest-brands-infected-with-malware-via-optimizely/
+    - https://www.w3.org/TR/CSP3/
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.collection
+    - attack.t1056.003
+    - attack.credential-access
+    - attack.t1539
+    - attack.exfiltration
+    - attack.t1041
+logsource:
+    product: csp
+    service: violation_report
+    definition: Pack-defined normalisation. See d2-csp-script-violation.yml.
+detection:
+    selection:
+        effective_directive:
+            - 'connect-src'
+            - 'img-src'
+            - 'default-src'
+            - 'media-src'
+            - 'font-src'
+            - 'frame-src'
+            - 'worker-src'
+            - 'manifest-src'
+        disposition: 'enforce'
+    filter_optional_browser_extensions:
+        blocked_url|startswith:
+            - 'chrome-extension://'
+            - 'moz-extension://'
+            - 'safari-web-extension://'
+    filter_main_data_and_blob:
+        blocked_url:
+            - 'data'
+            - 'blob'
+    condition: selection and not 1 of filter_main_* and not 1 of filter_optional_*
+falsepositives:
+    - Extensions and injected software making requests from the page context.
+    - A vendor adding a reporting or logging host in a release. The vendor's documented example
+      allows its whole domain for connect-src; listing exact hosts (as the templates do) makes this
+      fire on vendor changes, which is intended, and needs a documented allowlist update.
+    - Image hosts used by legitimate page content managed outside the engineering change process
+      (CMS editors embedding remote images).
+level: high

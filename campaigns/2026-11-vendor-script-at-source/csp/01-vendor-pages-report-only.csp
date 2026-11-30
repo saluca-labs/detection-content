@@ -1,0 +1,32 @@
+# CSP template 01. Pages that carry a vendor script. REPORT-ONLY. Deploy this first.
+#
+# Ranks: D2 and D3 in signal-only form. Nothing is blocked; every request the enforcing template
+# (02) would block is reported instead, so you can build the allowlist from what your pages really
+# load before anything breaks. Report URI measured that its classification of 256 affected hosts
+# "needs only a CSP in Report-Only mode, so nothing on the site breaks."
+#
+# THIS IS SIGNAL, NOT PROTECTION. The vendor's own login page shows the failure mode: "On
+# login.optimizely.com, that policy was in report-only mode, so the code was served." Move to 02.
+#
+# Placeholders (replace every one; the test refuses a template with an unreplaced placeholder):
+#   {{NONCE}}             a fresh random value per response, for your own inline scripts only
+#   {{VENDOR_SCRIPT}}     the EXACT origins the vendor script is served from, space-separated.
+#                         Exact hosts, not wildcards: the vendor's own advice is to allow "only the
+#                         exact" sources used, not whole domains.
+#   {{VENDOR_CONNECT}}    the exact origins the vendor script legitimately sends data to
+#   {{REPORT_ENDPOINT}}   your violation report collector (an https URL you operate)
+#
+# Design rules built in (see the README, "CSP: the two lessons"):
+#   - no 'strict-dynamic': under it the host allowlist is ignored and a nonced loader may load any
+#     host (CSP3 8.2; harness test T2). A nonce here only covers YOUR inline scripts.
+#   - no 'unsafe-eval': with it, a string passed to eval runs even under a host-restricted
+#     script-src (harness test T3). If a vendor feature needs it, that is a decision, not a default.
+#   - default-src is set, not connect-src alone: connect-src does not govern every kind of request
+#     a page can make, and a policy without default-src "cannot mitigate exfiltration" (CSP3 8.6;
+#     harness test T4).
+#   - report-to and report-uri both: report-uri is deprecated in CSP3 but still the only form some
+#     browsers send. Browsers that support report-to use it and ignore report-uri.
+#
+# Header lines follow. One header per line, exactly as sent.
+Reporting-Endpoints: csp="{{REPORT_ENDPOINT}}"
+Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' 'nonce-{{NONCE}}' {{VENDOR_SCRIPT}}; connect-src 'self' {{VENDOR_CONNECT}}; img-src 'self' data:; style-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; report-uri {{REPORT_ENDPOINT}}; report-to csp

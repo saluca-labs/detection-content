@@ -48,6 +48,9 @@ jobs:
       # harness, which fails if any deliberately broken copy of the tool still passes the suite.
       - run: python -m unittest hunt/tests/test_transitive_egress_audit.py -v
       - run: python hunt/tests/transitive_egress_audit_mutants.py
+      # vendor_script_watch.py (2026-11-vendor-script-at-source): the authorised-change join and the
+      # served-script archive, against a local server playing the vendor CDN and change-history API.
+      - run: python -m unittest hunt/tests/test_vendor_script_watch.py -v
       - run: docker pull semgrep/semgrep:1.177.0
       - run: python hunt/tests/semgrep_test.py
       - run: python hunt/tests/pkcs11_softhsm_test.py

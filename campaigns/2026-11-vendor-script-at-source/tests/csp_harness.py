@@ -29,6 +29,7 @@ import re
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -164,7 +165,7 @@ def run_case(case: dict) -> dict:
         before = len(HITS)
     out = subprocess.run(
         [CHROME, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
-         "--disable-extensions", "--user-data-dir=" + os.path.join(os.environ.get("TEMP", "/tmp"), "csp-harness-profile"),
+         "--disable-extensions", "--user-data-dir=" + os.path.join(tempfile.gettempdir(), "csp-harness-profile"),
          "--virtual-time-budget=4000", "--dump-dom", SITE + "/" + case["id"]],
         capture_output=True, text=True, timeout=60)
     time.sleep(0.5)
