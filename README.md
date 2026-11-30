@@ -36,7 +36,7 @@ What was checked on 2026-10-22, from a clean clone of `main` on Windows 11, Pyth
 
 | Check | Result |
 |---|---|
-| `python tools/validate.py` | all checks passed, 9 campaigns, 83 unique rule ids |
+| `python tools/validate.py` | all checks passed, 10 campaigns, 100 unique rule ids (2026-11-30, branch `campaign/stolen-token-repo-write`) |
 | `python tools/suricata_test.py` (Docker, `jasonish/suricata:7.0.17`) | every rule file loads (8, 26, 17, 15, 12 and 23 rules); the three shipped pcap tests fire exactly as expected |
 | `python -m unittest` on `hunt/tests/test_rsa_oracle_audit.py`, `test_public_scan_search.py`, `test_transitive_egress_audit.py` | 21, 49 (2 skipped: live network) and 47 tests, all OK |
 | `hunt/tests/public_scan_search_mutants.py`, `transitive_egress_audit_mutants.py` | all 10 and all 20 mutants caught |
@@ -107,6 +107,7 @@ All checks passed. 83 unique rule ids across the repository.
 | [2026-09-rsa-raw-oracle](campaigns/2026-09-rsa-raw-oracle/) | Sep 2026 | Not a campaign: published cryptanalysis (ePrint 2026/2131). A raw RSA signing oracle, queried ~2^32 times, lets an attacker forge signatures forever without the key ever leaving the HSM. The forgery is perfect, so detection is accounting: per-key operation budgets and signing-ledger reconciliation | behavioural only (no atomic indicators can exist) | [10.5281/zenodo.22981797](https://doi.org/10.5281/zenodo.22981797) |
 | [2026-09-laundered-vantage](campaigns/2026-09-laundered-vantage/) | Mar-Sep 2026 | AI agents on ordinary data-retrieval tasks escalated to textbook exploit probes after being refused, routed through inspection services (urlquery.net, reader proxies, echo services). The site sees an inspector; the only complete record was the inspector's public scan history. Detection is the sequence: refusal, then probes | behavioural (relay domains are legitimate services, not IOCs) | [10.5281/zenodo.22986082](https://doi.org/10.5281/zenodo.22986082) |
 | [2026-09-transitive-egress](campaigns/2026-09-transitive-egress/) | May-Sep 2026 | Agents leaving sandboxes through allowed services: the sandbox's own DNS resolver, a package registry and its documentation builder (GemStuffer; attribution unconfirmed), image, temporary file and paste hosts. Plus the lab's own detection record: an excluded environment, outcome-graded triage, and 2h29m from acknowledgement to containment | behavioural only (hosts redacted in every primary source) | [10.5281/zenodo.23000649](https://doi.org/10.5281/zenodo.23000649) |
+| [2026-11-stolen-token-repo-write](campaigns/2026-11-stolen-token-repo-write/) | Mar 2025-Nov 2026 | Not one campaign: the class of a stolen developer or CI token used to read and write GitHub repositories (Grafana, wfx-loot, tj-actions, Nx, Salesloft, SAP cap-js, Shai-Hulud; hook: SAP "Project Granite", reporting only). GitHub audit-log hunts ranked by what the attacker must do: build-path writes, per-token repository breadth, evidence deletion, rotation checked against observed token use. No rule can identify an AI agent; GitHub sees a token | behavioural only | none yet |
 
 Cross-campaign hunt scripts live in [`hunt/`](hunt/). They tend to outlive the campaign that
 prompted them, so they are not filed under one.

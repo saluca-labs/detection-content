@@ -1,0 +1,376 @@
+// Stolen Token, Repository Write - Microsoft Sentinel hunting queries (KQL).
+//
+// Companion to detections/sigma/. The Sigma files express what a single event or a fixed-threshold
+// correlation can express. These queries do what Sigma cannot: per-token baselines, joins between
+// commit data and the audit log, run-number gaps, and post-rotation token sightings.
+//
+// STATUS. Written, NOT parsed by a Kusto engine, NOT run against any tenant. Treat the first run as
+// a syntax check.
+//
+// ADAPTERS. These queries read normalised inputs, not a vendor table, because GitHub audit data
+// reaches Sentinel by several routes with different column names. Create these once (as saved
+// functions or watchlists) against your own ingestion:
+//
+//   GitHubAudit             TimeGenerated, action, actor, repo, hashed_token, programmatic_access_type,
+//                           token_scopes, head_branch
+//   GitHubCommitFiles       TimeGenerated, repo, ref, sha, path, author_email, committer_email,
+//                           signature_verified (bool)
+//   GitHubWorkflowRuns      repo, workflow, run_number (long), created_at, head_branch
+//   GitHubActionResolutions observed_at, consumer_repo, action, ref, resolved_sha
+//   RotatedTokens           hashed_token, rotated_at, identity, note
+//
+// WHAT IS VERIFIED. The action values (git.clone, workflows.delete_workflow_run, ...) and the token
+// fields hashed_token, programmatic_access_type and token_scopes are as listed in GitHub Docs
+// (read 2026-11-30). The envelope names action, actor and repo are the SigmaHQ convention and were
+// NOT verified against GitHub Docs. head_branch on audit events and run_number on workflow runs are
+// UNVERIFIED source fields: map whatever your export carries. GitHubCommitFiles,
+// GitHubWorkflowRuns and GitHubActionResolutions are PACK-DEFINED schemas that your collector emits
+// (Commits API, Actions API, and your own tag resolution respectively).
+//
+// GitHubCommitFiles.TimeGenerated must be the PUSH time (the matching git.push event time, or first
+// observation by your collector). NEVER the commit's author or committer date: the client writes
+// those, and an attacker can set them to anything.
+//
+// NOTHING HERE IDENTIFIES AN AI AGENT. GitHub sees a token, not a client.
+//
+// Ref: https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/audit-log-events-for-your-organization
+// Ref: https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/identifying-audit-log-events-performed-by-an-access-token
+// Author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team, 2026-11-30
+// Apache-2.0. Defensive use only.
+
+
+// ---------------------------------------------------------------------------------------------
+// SHARED: the build and release path. Paste above any query that uses IsBuildPath. Edit to match
+// your build system; this is the list that goes stale.
+// ---------------------------------------------------------------------------------------------
+let IsBuildPath = (p: string) {
+    p matches regex @"^(\.github/(workflows|actions)/|\.claude/|\.vscode/)"
+    or p matches regex @"(^|/)(action\.ya?ml|release-please-config\.json|\.release-please-manifest\.json|\.goreleaser\.ya?ml|\.releaserc(\.json|\.yml)?|package\.json|\.npmrc|setup\.py|pyproject\.toml|Makefile|build\.gradle(\.kts)?|pom\.xml)$"
+};
+
+
+// =============================================================================================
+// Q0a - P0. A build-path write followed within minutes by a workflow run in the same repository.
+// ALERT once tuned. The step the attacker cannot skip, followed by the step that cashes it in.
+// Fires on the documented shapes of SAP cap-js, wfx-loot, Nx, Salesloft and Shai-Hulud 2.0.
+// =============================================================================================
+let Lookback = 7d;
+let RunWindow = 15m;
+let Writes = GitHubCommitFiles
+    | where TimeGenerated > ago(Lookback)
+    | where IsBuildPath(path)
+    | summarize WriteTime = min(TimeGenerated), Paths = make_set(path, 20),
+                Unsigned = countif(signature_verified == false) > 0
+        by repo, ref, sha;
+let Runs = GitHubAudit
+    | where TimeGenerated > ago(Lookback)
+    | where action == "workflows.created_workflow_run"
+    | project RunTime = TimeGenerated, repo, run_actor = actor, run_branch = head_branch;
+Writes
+| join kind=inner Runs on repo
+// Two minutes of slack before the write for clock skew between the collector and the audit stream.
+| where RunTime between ((WriteTime - 2m) .. (WriteTime + RunWindow))
+// head_branch is an UNVERIFIED field. When your adapter fills it, require the same branch;
+// when it is empty the join falls back to same repository, which is noisier.
+| where isempty(run_branch) or ref == run_branch or ref endswith strcat("/", run_branch)
+| summarize Runs = count(), FirstRun = min(RunTime), RunActors = make_set(run_actor, 10)
+    by repo, ref, sha, WriteTime, Unsigned, PathList = tostring(Paths)
+| extend NonDefaultBranch = ref !in ("refs/heads/main", "refs/heads/master")
+| order by Unsigned desc, NonDefaultBranch desc, WriteTime desc
+
+
+// =============================================================================================
+// Q0b - P0. One pusher makes build-path writes across many repositories in a day.
+// ALERT. What a stolen token driven by a script looks like (wfx-loot: probe pull requests into
+// 61,764 repositories from 4,837 accounts). The pusher is attached by matching git.push in the same
+// repository within five minutes, which is an approximation in busy repositories.
+// =============================================================================================
+let Lookback = 7d;
+let MinRepos = 5;
+let Pushes = GitHubAudit
+    | where TimeGenerated > ago(Lookback)
+    | where action == "git.push"
+    | project PushTime = TimeGenerated, repo, actor, hashed_token, programmatic_access_type;
+GitHubCommitFiles
+| where TimeGenerated > ago(Lookback)
+| where IsBuildPath(path)
+| distinct repo, sha, TimeGenerated
+| join kind=inner Pushes on repo
+| where abs(datetime_diff("second", PushTime, TimeGenerated)) <= 300
+| summarize Repos = dcount(repo), RepoList = make_set(repo, 50), Commits = dcount(sha),
+            AccessTypes = make_set(programmatic_access_type, 5)
+    by actor, hashed_token, Day = bin(PushTime, 1d)
+| where Repos >= MinRepos
+| order by Repos desc
+
+
+// =============================================================================================
+// Q1a - P1. Per-credential repository breadth against the credential's own 30-day history.
+// HUNT until 30 days of streamed Git events exist; then ALERT. Grafana: one overlooked credential
+// used "to clone our entire repository collection".
+// Needs streaming already running: REST access to Git events on Enterprise Cloud is 7 days.
+// =============================================================================================
+let BaselineWindow = 30d;
+let RecentWindow = 1d;
+let Reads = GitHubAudit
+    | where TimeGenerated > ago(BaselineWindow + RecentWindow)
+    | where action in ("git.clone", "git.fetch", "repo.download_zip")
+    // hashed_token on Git events is public preview; fall back to the actor when it is absent.
+    | extend Credential = iff(isnotempty(hashed_token), hashed_token, strcat("actor:", actor));
+let History = Reads
+    | where TimeGenerated < ago(RecentWindow)
+    | summarize DailyRepos = dcount(repo) by Credential, Day = bin(TimeGenerated, 1d)
+    | summarize BaselineDays = count(), P95Daily = percentile(DailyRepos, 95), MaxDaily = max(DailyRepos)
+        by Credential;
+let KnownRepos = Reads
+    | where TimeGenerated < ago(RecentWindow)
+    | summarize Known = make_set(repo, 10000) by Credential;
+Reads
+| where TimeGenerated >= ago(RecentWindow)
+| summarize RecentRepos = dcount(repo), RecentSet = make_set(repo, 10000),
+            First = min(TimeGenerated), Last = max(TimeGenerated),
+            Actors = make_set(actor, 10), AccessTypes = make_set(programmatic_access_type, 5)
+    by Credential
+| join kind=leftouter History on Credential
+| join kind=leftouter KnownRepos on Credential
+| extend BaselineDays = iff(isnull(BaselineDays), 0, BaselineDays)
+| extend Known = iff(isnull(Known), dynamic([]), Known)
+| extend NewRepos = array_length(set_difference(RecentSet, Known))
+// Illustrative thresholds. Established credential: well above its own history AND into repositories
+// it has never read. New credential: no history, so a flat floor.
+| where (BaselineDays >= 7 and RecentRepos > max_of(2 * P95Daily, MaxDaily + 5) and NewRepos >= 5)
+     or (BaselineDays < 7 and RecentRepos >= 15)
+| project Credential, Actors, AccessTypes, RecentRepos, NewRepos, BaselineDays, P95Daily, MaxDaily, First, Last
+| order by NewRepos desc
+
+
+// =============================================================================================
+// Q1b - P1, response. Everything one credential touched. Run this the moment you suspect a token:
+// it is the only answer to "what did they take" that GitHub telemetry can give, and on Enterprise
+// Cloud without streaming the Git events behind it expire after seven days.
+// =============================================================================================
+let SuspectHash = "<base64 SHA-256 of the token, computed locally>";
+GitHubAudit
+| where hashed_token == SuspectHash
+| summarize Events = count(), First = min(TimeGenerated), Last = max(TimeGenerated),
+            Repos = make_set(repo, 1000)
+    by action, actor
+| order by First asc
+
+
+// =============================================================================================
+// Q2a - P2. Signature enforcement tripping: rejected ref updates by actor and repository.
+// ALERT where signing has been required for a while. The event does not say which protection
+// rule rejected the push; check the branch configuration.
+// =============================================================================================
+GitHubAudit
+| where TimeGenerated > ago(7d)
+| where action == "protected_branch.rejected_ref_update"
+| summarize Rejections = count(), First = min(TimeGenerated), Last = max(TimeGenerated),
+            Tokens = make_set(hashed_token, 10)
+    by actor, repo
+| order by Rejections desc
+
+
+// =============================================================================================
+// Q2b - P2. Unsigned commits on release branches whose author and committer do not correspond to
+// the authenticated pusher. HUNT. The author string is free text (SAP cap-js: "claude
+// <claude@users.noreply.github.com>"); git.push records who authenticated. A mismatch is the
+// question to ask, not the answer. Legitimate merges and cherry-picks of other people's commits
+// mismatch too, which is why this is restricted to unsigned commits on release branches.
+// Fill IdentityMap with each GitHub login's known commit emails.
+// =============================================================================================
+let Lookback = 7d;
+let IdentityMap = datatable(actor: string, email: string) [
+    // "octocat", "octocat@example.com",
+];
+let NoreplyLogin = (e: string) { tolower(extract(@"^(?:\d+\+)?([^@]+)@users\.noreply\.github\.com$", 1, e)) };
+let Pushes = GitHubAudit
+    | where TimeGenerated > ago(Lookback)
+    | where action == "git.push"
+    | project PushTime = TimeGenerated, repo, actor, hashed_token;
+GitHubCommitFiles
+| where TimeGenerated > ago(Lookback)
+| where signature_verified == false
+| where ref startswith "refs/heads/release" or ref in ("refs/heads/main", "refs/heads/master")
+| summarize Paths = make_set(path, 20), TimeGenerated = min(TimeGenerated)
+    by repo, ref, sha, author_email, committer_email
+| join kind=inner Pushes on repo
+| where abs(datetime_diff("second", PushTime, TimeGenerated)) <= 300
+| join kind=leftouter (IdentityMap | summarize Emails = make_set(tolower(email)) by actor) on actor
+| extend Emails = iff(isnull(Emails), dynamic([]), Emails)
+| extend AuthorMatches = NoreplyLogin(author_email) == tolower(actor) or set_has_element(Emails, tolower(author_email)),
+         CommitterMatches = NoreplyLogin(committer_email) == tolower(actor) or set_has_element(Emails, tolower(committer_email))
+| where not(AuthorMatches) and not(CommitterMatches)
+| project PushTime, repo, ref, sha, pusher = actor, hashed_token, author_email, committer_email, Paths
+| order by PushTime desc
+
+
+// =============================================================================================
+// Q3a - P3. Run and log deletion, enriched with any build-path write in the hour before.
+// ALERT. Aikido, wfx-loot: the run and its logs were deleted after the payload ran.
+// =============================================================================================
+let Lookback = 7d;
+let Deletions = GitHubAudit
+    | where TimeGenerated > ago(Lookback)
+    | where action in ("workflows.delete_workflow_run", "checks.delete_logs")
+    | project DelTime = TimeGenerated, action, repo, deleter = actor, hashed_token, programmatic_access_type;
+let PriorWrites = GitHubCommitFiles
+    | where TimeGenerated > ago(Lookback + 1h)
+    | where IsBuildPath(path)
+    | project WriteTime = TimeGenerated, repo, sha, path;
+Deletions
+| join kind=leftouter PriorWrites on repo
+| extend PriorWrite = isnotnull(WriteTime) and WriteTime between ((DelTime - 1h) .. DelTime)
+| summarize PriorBuildPathWrites = countif(PriorWrite), Paths = make_set_if(path, PriorWrite, 20)
+    by DelTime, action, repo, deleter, hashed_token, programmatic_access_type
+| order by PriorBuildPathWrites desc, DelTime desc
+
+
+// =============================================================================================
+// Q3b - P3. Run-number gaps. "A missing run number in the workflow's history is often the only
+// trace." (Aikido.) HUNT. Reads the Actions API run history, so it does not depend on whether the
+// audit log keeps a deleted run's creation event (not stated in GitHub Docs, not tested by us).
+// Each gap is annotated with deletion events in the same repository after the gap began:
+//   gap + deletion by an unexpected actor  -> look hard
+//   gap + no deletion event                -> retention, a collector miss, or an audit gap; check
+// Run numbers do not advance on re-runs (those are new attempts of the same run), so a gap means a
+// run existed and is no longer listed.
+// =============================================================================================
+let Lookback = 30d;
+let Gaps = GitHubWorkflowRuns
+    | where created_at > ago(Lookback)
+    | sort by repo asc, workflow asc, run_number asc
+    | extend prev_repo = prev(repo), prev_workflow = prev(workflow),
+             prev_run = prev(run_number), prev_time = prev(created_at)
+    | where repo == prev_repo and workflow == prev_workflow and run_number - prev_run > 1
+    | project repo, workflow, MissingFrom = prev_run + 1, MissingTo = run_number - 1,
+              Missing = run_number - prev_run - 1, GapStart = prev_time, GapEnd = created_at;
+let Deletes = GitHubAudit
+    | where TimeGenerated > ago(Lookback)
+    | where action == "workflows.delete_workflow_run"
+    | project DelTime = TimeGenerated, repo, deleter = actor;
+Gaps
+| join kind=leftouter Deletes on repo
+| summarize DeletionsAfterGapStart = countif(isnotnull(DelTime) and DelTime >= GapStart),
+            Deleters = make_set_if(deleter, isnotnull(DelTime) and DelTime >= GapStart, 10)
+    by repo, workflow, MissingFrom, MissingTo, Missing, GapStart, GapEnd
+| order by GapStart desc
+
+
+// =============================================================================================
+// Q3c - P3. Build-path change reverted within minutes. wfx-loot reverted its changes "within at
+// most one minute". HUNT. Two different commits touching the same build-path file in the same
+// repository within five minutes. A developer fixing a typo in a workflow does this too.
+// =============================================================================================
+let Lookback = 7d;
+let Window = 5m;
+let W = GitHubCommitFiles
+    | where TimeGenerated > ago(Lookback)
+    | where IsBuildPath(path)
+    | project TimeGenerated, repo, ref, path, sha;
+W
+| join kind=inner (W | project T2 = TimeGenerated, repo, path, sha2 = sha, ref2 = ref) on repo, path
+| where sha != sha2 and T2 > TimeGenerated and T2 - TimeGenerated <= Window
+| project FirstWrite = TimeGenerated, SecondWrite = T2, repo, path, ref, FirstSha = sha, SecondSha = sha2
+| order by FirstWrite desc
+
+
+// =============================================================================================
+// Q4 - P4. Governance and exposure changes, token-made first. HUNT, except visibility bursts.
+// Changes made with a token (programmatic_access_type present) are the ones a stolen token makes;
+// review those before the web-interface ones. Nx s1ngularity: private repositories flipped public
+// in bulk with harvested developer tokens. repo.access is every visibility change: the field that
+// says "to public" is unverified, so direction is not filtered.
+// =============================================================================================
+GitHubAudit
+| where TimeGenerated > ago(7d)
+| where action in ("protected_branch.destroy", "protected_branch.policy_override",
+                   "protected_branch.update_signature_requirement_enforcement_level",
+                   "protected_branch.update_allow_force_pushes_enforcement_level",
+                   "repository_ruleset.update", "repository_ruleset.destroy",
+                   "repo.access", "repo.add_member", "repo.transfer_outgoing", "repo.create",
+                   "team.add_repository", "integration_installation.create",
+                   "integration_installation.repositories_added",
+                   "integration_installation.version_updated",
+                   "secret_scanning_push_protection.bypass")
+| extend ByToken = isnotempty(programmatic_access_type) or isnotempty(hashed_token)
+| summarize Events = count(), Repos = dcount(repo), RepoList = make_set(repo, 50),
+            First = min(TimeGenerated), Last = max(TimeGenerated)
+    by actor, action, ByToken, Hour = bin(TimeGenerated, 1h)
+| extend VisibilityBurst = action == "repo.access" and Repos >= 5
+| order by VisibilityBurst desc, ByToken desc, Repos desc
+
+
+// =============================================================================================
+// Q5a - P5. A rotated token seen after its rotation time. ALERT.
+// Grafana: "We missed one." Build RotatedTokens at rotation time with the base64 SHA-256 of each
+// revoked token, hashed locally. Never put a token value in the SIEM. Test the encoding with a
+// token you have just used before trusting a quiet result.
+// =============================================================================================
+GitHubAudit
+| where TimeGenerated > ago(30d)
+| where isnotempty(hashed_token)
+| join kind=inner (RotatedTokens | project hashed_token, rotated_at, identity, note) on hashed_token
+| where TimeGenerated > rotated_at
+| summarize Events = count(), First = min(TimeGenerated), Last = max(TimeGenerated),
+            Actions = make_set(action, 20), Repos = make_set(repo, 50)
+    by hashed_token, identity, actor, rotated_at, note
+| order by First asc
+
+
+// =============================================================================================
+// Q5b - P5. The token nobody listed. For the identities affected by an incident, any token that was
+// in use BEFORE the rotation time and is still in use AFTER it. ALERT.
+// This needs no list of hashes, only the rotation time and the identities, so it catches exactly
+// the credential the inventory missed. Short-lived tokens (GitHub App installation tokens, CI
+// tokens) cannot span the boundary and drop out on their own.
+// =============================================================================================
+let RotationTime = datetime(2026-11-30T00:00:00Z);
+let AffectedIdentities = dynamic(["<login or bot account>"]);
+let Before = GitHubAudit
+    | where TimeGenerated between ((RotationTime - 90d) .. RotationTime)
+    | where actor in (AffectedIdentities) and isnotempty(hashed_token)
+    | summarize LastBefore = max(TimeGenerated) by actor, hashed_token;
+GitHubAudit
+| where TimeGenerated > RotationTime
+| where actor in (AffectedIdentities) and isnotempty(hashed_token)
+| summarize FirstAfter = min(TimeGenerated), LastAfter = max(TimeGenerated), Events = count(),
+            Actions = make_set(action, 20), Repos = make_set(repo, 50),
+            AccessTypes = make_set(programmatic_access_type, 5)
+    by actor, hashed_token
+| join kind=inner Before on actor, hashed_token
+| project actor, hashed_token, AccessTypes, LastBefore, FirstAfter, LastAfter, Events, Actions, Repos
+| order by FirstAfter asc
+
+
+// =============================================================================================
+// Q6a - P6. Consumer-side tag integrity: a third-party action tag you consume now resolves to a
+// different commit. tj-actions / reviewdog: a maintainer's stolen PAT moved release tags, and the
+// producer's free-tier audit log did not record it (Unit 42). Only the consumer can see it.
+// An exact version tag (v1.2.3) that moves: ALERT. A floating major tag (v1, v2) that moves: HUNT,
+// because many maintainers move those on every release.
+// GitHubActionResolutions is your own collector's record of tag -> SHA over time.
+// =============================================================================================
+GitHubActionResolutions
+| where observed_at > ago(30d)
+| where not(ref matches regex @"^[0-9a-f]{40}$")
+| summarize SHAs = dcount(resolved_sha), ShaList = make_set(resolved_sha, 10),
+            First = min(observed_at), Last = max(observed_at), Consumers = make_set(consumer_repo, 50)
+    by action, ref
+| where SHAs > 1
+| extend ExactVersionTag = ref matches regex @"^v?\d+\.\d+\.\d+$"
+| extend Verdict = iff(ExactVersionTag, "ALERT: exact version tag moved", "HUNT: floating tag moved")
+| order by ExactVersionTag desc, Last desc
+
+
+// =============================================================================================
+// Q6b - P6, inventory. Third-party actions referenced by tag or branch rather than by full commit
+// SHA. Not a detection: the list of places where Q6a matters. Pinning by SHA removes the exposure.
+// =============================================================================================
+GitHubActionResolutions
+| where observed_at > ago(30d)
+| where not(ref matches regex @"^[0-9a-f]{40}$")
+| summarize Consumers = make_set(consumer_repo, 100), LastSeen = max(observed_at) by action, ref
+| extend ConsumerCount = array_length(Consumers)
+| order by ConsumerCount desc

@@ -1,0 +1,273 @@
+* Stolen Token, Repository Write - Splunk searches (SPL).
+*
+* Companion to detections/sigma/ and detections/kql/stolen-token-repo-write-hunting.kql. Same
+* numbering: S0a here is Q0a there.
+*
+* STATUS. Written, NOT parsed by Splunk, NOT run against any index. Treat the first run as a
+* syntax check.
+*
+* ADAPTERS. Define these macros once against your own ingestion. Each must return events with the
+* listed fields and _time set as stated:
+*
+*   `github_audit`               action, actor, repo, hashed_token, programmatic_access_type,
+*                                token_scopes, head_branch            (_time = event time)
+*   `github_commit_files`        repo, ref, sha, path, author_email, committer_email,
+*                                signature_verified ("true"/"false")  (_time = PUSH time)
+*   `github_workflow_runs`       repo, workflow, run_number, head_branch  (_time = run created)
+*   `github_action_resolutions`  consumer_repo, action, ref, resolved_sha (_time = observed)
+*
+* and two lookups: rotated_tokens.csv (hashed_token, rotated_at as YYYY-MM-DDTHH:MM:SSZ, identity,
+* note) and github_identity_map.csv (actor, email).
+*
+* WHAT IS VERIFIED. Action values and hashed_token, programmatic_access_type, token_scopes are as
+* listed in GitHub Docs (read 2026-11-30). action, actor, repo are the SigmaHQ convention, NOT
+* verified against GitHub Docs. head_branch and run_number are UNVERIFIED source fields. The commit,
+* run and resolution records are PACK-DEFINED; your collector builds them. _time on commit records
+* must be the push time, NEVER the author or committer date, which the client writes.
+*
+* NOTHING HERE IDENTIFIES AN AI AGENT. GitHub sees a token, not a client.
+*
+* Ref: https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/audit-log-events-for-your-organization
+* Author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team, 2026-11-30
+* Apache-2.0. Defensive use only.
+*
+* The build-path regex used below. Edit it to your build system, in every search that uses it:
+*   ^(\.github/(workflows|actions)/|\.claude/|\.vscode/)|(^|/)(action\.ya?ml|release-please-config\.json|\.release-please-manifest\.json|\.goreleaser\.ya?ml|\.releaserc(\.json|\.yml)?|package\.json|\.npmrc|setup\.py|pyproject\.toml|Makefile|build\.gradle(\.kts)?|pom\.xml)$
+
+
+* ============================================================================================
+* S0a - P0. Build-path write followed within 15 minutes by a workflow run in the same repository.
+* ALERT once tuned. head_branch is unverified; when it is empty the match falls back to same repo.
+* ============================================================================================
+
+`github_commit_files` earliest=-7d
+| regex path="^(\.github/(workflows|actions)/|\.claude/|\.vscode/)|(^|/)(action\.ya?ml|release-please-config\.json|\.release-please-manifest\.json|\.goreleaser\.ya?ml|\.releaserc(\.json|\.yml)?|package\.json|\.npmrc|setup\.py|pyproject\.toml|Makefile|build\.gradle(\.kts)?|pom\.xml)$"
+| stats min(_time) as write_time values(path) as paths max(eval(if(signature_verified="false",1,0))) as unsigned by repo ref sha
+| eval paths=mvjoin(paths, "; ")
+| join type=inner max=0 repo
+    [ search `github_audit` earliest=-7d action="workflows.created_workflow_run"
+      | eval run_time=_time
+      | rename actor as run_actor, head_branch as run_branch
+      | fields repo run_time run_actor run_branch ]
+| where run_time>=write_time-120 AND run_time<=write_time+900
+| where isnull(run_branch) OR run_branch="" OR ref=run_branch OR like(ref, "%/".run_branch)
+| stats count as runs min(run_time) as first_run values(run_actor) as run_actors by repo ref sha write_time unsigned paths
+| eval non_default_branch=if(ref IN ("refs/heads/main","refs/heads/master"), 0, 1)
+| sort 0 - unsigned - non_default_branch - write_time
+| convert ctime(write_time) ctime(first_run)
+
+
+* ============================================================================================
+* S0b - P0. One pusher makes build-path writes across five or more repositories in a day. ALERT.
+* The pusher is attached by matching git.push in the same repository within five minutes.
+* ============================================================================================
+
+`github_commit_files` earliest=-7d
+| regex path="^(\.github/(workflows|actions)/|\.claude/|\.vscode/)|(^|/)(action\.ya?ml|release-please-config\.json|\.release-please-manifest\.json|\.goreleaser\.ya?ml|\.releaserc(\.json|\.yml)?|package\.json|\.npmrc|setup\.py|pyproject\.toml|Makefile|build\.gradle(\.kts)?|pom\.xml)$"
+| stats min(_time) as write_time by repo sha
+| join type=inner max=0 repo
+    [ search `github_audit` earliest=-7d action="git.push"
+      | eval push_time=_time
+      | fields repo push_time actor hashed_token programmatic_access_type ]
+| where abs(push_time-write_time)<=300
+| eval day=strftime(push_time, "%Y-%m-%d")
+| stats dc(repo) as repos values(repo) as repo_list dc(sha) as commits values(programmatic_access_type) as access_types by actor hashed_token day
+| where repos>=5
+| sort 0 - repos
+
+
+* ============================================================================================
+* S1a - P1. Per-credential repository breadth against the credential's own 30-day history.
+* HUNT until 30 days of streamed Git events exist; then ALERT. Thresholds are illustrative.
+* ============================================================================================
+
+`github_audit` earliest=-31d action IN ("git.clone", "git.fetch", "repo.download_zip")
+| eval credential=if(isnotnull(hashed_token) AND hashed_token!="", hashed_token, "actor:".actor)
+| eval is_recent=if(_time>=relative_time(now(), "-1d"), 1, 0)
+| stats min(_time) as first_seen max(is_recent) as touched_recent values(actor) as actors values(programmatic_access_type) as access_types by credential repo
+| eval new_recent=if(touched_recent=1 AND first_seen>=relative_time(now(), "-1d"), 1, 0)
+| stats sum(touched_recent) as recent_repos sum(new_recent) as new_repos values(actors) as actors values(access_types) as access_types by credential
+| join type=left credential
+    [ search `github_audit` earliest=-31d latest=-1d action IN ("git.clone", "git.fetch", "repo.download_zip")
+      | eval credential=if(isnotnull(hashed_token) AND hashed_token!="", hashed_token, "actor:".actor)
+      | bin _time span=1d
+      | stats dc(repo) as daily_repos by credential _time
+      | stats count as baseline_days perc95(daily_repos) as p95_daily max(daily_repos) as max_daily by credential ]
+| fillnull value=0 baseline_days
+| where (baseline_days>=7 AND recent_repos>max(2*p95_daily, max_daily+5) AND new_repos>=5) OR (baseline_days<7 AND recent_repos>=15)
+| sort 0 - new_repos
+
+
+* ============================================================================================
+* S1b - P1, response. Everything one credential touched. Run it as soon as a token is suspect.
+* ============================================================================================
+
+`github_audit` hashed_token="<base64 SHA-256 of the token, computed locally>"
+| stats count as events min(_time) as first max(_time) as last values(repo) as repos by action actor
+| sort 0 first
+| convert ctime(first) ctime(last)
+
+
+* ============================================================================================
+* S2a - P2. Rejected ref updates by actor and repository. ALERT where signing has been required for
+* a while. The event does not say which protection rule rejected the push.
+* ============================================================================================
+
+`github_audit` earliest=-7d action="protected_branch.rejected_ref_update"
+| stats count as rejections min(_time) as first max(_time) as last values(hashed_token) as tokens by actor repo
+| sort 0 - rejections
+| convert ctime(first) ctime(last)
+
+
+* ============================================================================================
+* S2b - P2. Unsigned commits on release branches whose author and committer do not correspond to
+* the authenticated pusher. HUNT. Author strings are free text; git.push records who authenticated.
+* Merges and cherry-picks of others' commits mismatch legitimately.
+* ============================================================================================
+
+`github_commit_files` earliest=-7d signature_verified="false"
+| where like(ref, "refs/heads/release%") OR ref IN ("refs/heads/main", "refs/heads/master")
+| stats min(_time) as write_time values(path) as paths by repo ref sha author_email committer_email
+| join type=inner max=0 repo
+    [ search `github_audit` earliest=-7d action="git.push"
+      | eval push_time=_time
+      | fields repo push_time actor hashed_token ]
+| where abs(push_time-write_time)<=300
+| rex field=author_email "^(?:\d+\+)?(?<author_login>[^@]+)@users\.noreply\.github\.com$"
+| rex field=committer_email "^(?:\d+\+)?(?<committer_login>[^@]+)@users\.noreply\.github\.com$"
+| eval author_email_lc=lower(author_email), committer_email_lc=lower(committer_email)
+| lookup github_identity_map.csv email as author_email_lc OUTPUT actor as author_mapped
+| lookup github_identity_map.csv email as committer_email_lc OUTPUT actor as committer_mapped
+| eval author_matches=if(lower(author_login)=lower(actor) OR lower(author_mapped)=lower(actor), 1, 0)
+| eval committer_matches=if(lower(committer_login)=lower(actor) OR lower(committer_mapped)=lower(actor), 1, 0)
+| where author_matches=0 AND committer_matches=0
+| table push_time repo ref sha actor hashed_token author_email committer_email paths
+| convert ctime(push_time)
+
+
+* ============================================================================================
+* S3a - P3. Run and log deletion, with any build-path write in the same repository in the hour
+* before. ALERT.
+* ============================================================================================
+
+`github_audit` earliest=-7d action IN ("workflows.delete_workflow_run", "checks.delete_logs")
+| eval del_time=_time
+| rename actor as deleter
+| join type=left max=0 repo
+    [ search `github_commit_files` earliest=-8d
+      | regex path="^(\.github/(workflows|actions)/|\.claude/|\.vscode/)|(^|/)(action\.ya?ml|release-please-config\.json|\.release-please-manifest\.json|\.goreleaser\.ya?ml|\.releaserc(\.json|\.yml)?|package\.json|\.npmrc|setup\.py|pyproject\.toml|Makefile|build\.gradle(\.kts)?|pom\.xml)$"
+      | eval write_time=_time
+      | fields repo write_time path ]
+| eval prior=if(isnotnull(write_time) AND write_time>=del_time-3600 AND write_time<=del_time, 1, 0)
+| eval prior_path=if(prior=1, path, null())
+| stats sum(prior) as prior_build_path_writes values(prior_path) as paths by del_time action repo deleter hashed_token programmatic_access_type
+| sort 0 - prior_build_path_writes - del_time
+| convert ctime(del_time)
+
+
+* ============================================================================================
+* S3b - P3. Run-number gaps, annotated with run deletions after the gap began. HUNT.
+* "A missing run number in the workflow's history is often the only trace." (Aikido.) Does not
+* depend on the audit log keeping a deleted run's creation event.
+* ============================================================================================
+
+`github_workflow_runs` earliest=-30d
+| eval run_number=tonumber(run_number)
+| sort 0 repo workflow run_number
+| streamstats current=f window=1 last(run_number) as prev_run last(_time) as prev_time by repo workflow
+| where isnotnull(prev_run) AND run_number-prev_run>1
+| eval missing_from=prev_run+1, missing_to=run_number-1, missing=run_number-prev_run-1, gap_start=prev_time, gap_end=_time
+| join type=left max=0 repo
+    [ search `github_audit` earliest=-30d action="workflows.delete_workflow_run"
+      | eval del_time=_time
+      | rename actor as deleter
+      | fields repo del_time deleter ]
+| eval after=if(isnotnull(del_time) AND del_time>=gap_start, 1, 0)
+| eval deleter_after=if(after=1, deleter, null())
+| stats sum(after) as deletions_after_gap_start values(deleter_after) as deleters by repo workflow missing_from missing_to missing gap_start gap_end
+| sort 0 - gap_start
+| convert ctime(gap_start) ctime(gap_end)
+
+
+* ============================================================================================
+* S3c - P3. Build-path file changed by two different commits within five minutes. HUNT.
+* wfx-loot reverted its changes "within at most one minute".
+* ============================================================================================
+
+`github_commit_files` earliest=-7d
+| regex path="^(\.github/(workflows|actions)/|\.claude/|\.vscode/)|(^|/)(action\.ya?ml|release-please-config\.json|\.release-please-manifest\.json|\.goreleaser\.ya?ml|\.releaserc(\.json|\.yml)?|package\.json|\.npmrc|setup\.py|pyproject\.toml|Makefile|build\.gradle(\.kts)?|pom\.xml)$"
+| stats min(_time) as t by repo path sha ref
+| sort 0 repo path t
+| streamstats current=f window=1 last(t) as prev_t last(sha) as prev_sha by repo path
+| where isnotnull(prev_sha) AND sha!=prev_sha AND t-prev_t<=300
+| eval first_write=prev_t, second_write=t
+| table first_write second_write repo path ref prev_sha sha
+| convert ctime(first_write) ctime(second_write)
+
+
+* ============================================================================================
+* S4 - P4. Governance and exposure changes, token-made first. HUNT, except visibility bursts
+* (five or more repo.access events by one actor in an hour), which ALERT.
+* ============================================================================================
+
+`github_audit` earliest=-7d action IN ("protected_branch.destroy", "protected_branch.policy_override", "protected_branch.update_signature_requirement_enforcement_level", "protected_branch.update_allow_force_pushes_enforcement_level", "repository_ruleset.update", "repository_ruleset.destroy", "repo.access", "repo.add_member", "repo.transfer_outgoing", "repo.create", "team.add_repository", "integration_installation.create", "integration_installation.repositories_added", "integration_installation.version_updated", "secret_scanning_push_protection.bypass")
+| eval by_token=if((isnotnull(programmatic_access_type) AND programmatic_access_type!="") OR (isnotnull(hashed_token) AND hashed_token!=""), 1, 0)
+| bin _time span=1h
+| stats count as events dc(repo) as repos values(repo) as repo_list by _time actor action by_token
+| eval visibility_burst=if(action="repo.access" AND repos>=5, 1, 0)
+| sort 0 - visibility_burst - by_token - repos
+
+
+* ============================================================================================
+* S5a - P5. A rotated token seen after its rotation time. ALERT.
+* rotated_tokens.csv holds base64 SHA-256 hashes computed locally. Never a token value.
+* ============================================================================================
+
+`github_audit` earliest=-30d hashed_token=*
+| lookup rotated_tokens.csv hashed_token OUTPUT rotated_at identity note
+| where isnotnull(rotated_at)
+| eval rotated_epoch=strptime(rotated_at, "%Y-%m-%dT%H:%M:%SZ")
+| where _time>rotated_epoch
+| stats count as events min(_time) as first max(_time) as last values(action) as actions values(repo) as repos by hashed_token identity actor rotated_at note
+| sort 0 first
+| convert ctime(first) ctime(last)
+
+
+* ============================================================================================
+* S5b - P5. For the affected identities, tokens used both before and after the rotation time.
+* ALERT. Needs no list of hashes: it finds the credential the inventory missed.
+* ============================================================================================
+
+`github_audit` earliest=-90d actor IN ("<login or bot account>") hashed_token=*
+| eval rotation=strptime("2026-11-30T00:00:00Z", "%Y-%m-%dT%H:%M:%SZ")
+| eval before=if(_time<=rotation, 1, 0), after=if(_time>rotation, 1, 0)
+| eval t_before=if(before=1, _time, null()), t_after=if(after=1, _time, null())
+| stats max(before) as used_before max(after) as used_after max(t_before) as last_before min(t_after) as first_after max(t_after) as last_after count as events values(action) as actions values(repo) as repos values(programmatic_access_type) as access_types by actor hashed_token
+| where used_before=1 AND used_after=1
+| sort 0 first_after
+| convert ctime(last_before) ctime(first_after) ctime(last_after)
+
+
+* ============================================================================================
+* S6a - P6. A consumed third-party action tag now resolves to a different commit.
+* Exact version tag moved: ALERT. Floating major tag moved: HUNT.
+* ============================================================================================
+
+`github_action_resolutions` earliest=-30d
+| regex ref!="^[0-9a-f]{40}$"
+| stats dc(resolved_sha) as shas values(resolved_sha) as sha_list min(_time) as first max(_time) as last values(consumer_repo) as consumers by action ref
+| where shas>1
+| eval verdict=if(match(ref, "^v?\d+\.\d+\.\d+$"), "ALERT: exact version tag moved", "HUNT: floating tag moved")
+| sort 0 verdict - last
+| convert ctime(first) ctime(last)
+
+
+* ============================================================================================
+* S6b - P6, inventory. Actions referenced by tag or branch rather than by full commit SHA.
+* ============================================================================================
+
+`github_action_resolutions` earliest=-30d
+| regex ref!="^[0-9a-f]{40}$"
+| stats values(consumer_repo) as consumers dc(consumer_repo) as consumer_count max(_time) as last_seen by action ref
+| sort 0 - consumer_count
+| convert ctime(last_seen)
