@@ -1,6 +1,6 @@
 # detection-content
 
-> Defensive detection engineering content from Saluca Labs: one pack per public threat campaign (Sigma, KQL, Splunk SPL, Suricata, YARA and Semgrep rules, indicator CSVs, read-only hunt scripts); 8 of the 9 packs on main have a companion paper on Zenodo. Detection content and tooling Apache-2.0; report text and indicator data CC-BY-4.0, declared by path in REUSE.toml.
+> Defensive detection engineering content from Saluca Labs: one pack per public threat campaign (Sigma, KQL, Splunk SPL, Suricata, YARA and Semgrep rules, indicator CSVs, read-only hunt scripts); 10 of the 11 packs have a companion paper on Zenodo. Detection content and tooling Apache-2.0; report text and indicator data CC-BY-4.0, declared by path in REUSE.toml.
 
 Every rule ships status: experimental and none has been tuned on real telemetry. Each campaign README states what cannot be detected before what can. There is no malware, sample or payload in the repository: indicator files hold published hashes, domains and IPs with their sources, or a NOTE row saying none exist. KQL and SPL are never executed anywhere (no tenant). Sigma and YARA are checked by tools/validate.py; Suricata files are loaded in a real pinned engine by tools/suricata_test.py. Packs in open pull requests are not on main.
 
@@ -23,6 +23,8 @@ If a command, script or option is not listed in this file, it does not exist in 
 - [2026-09-rsa-raw-oracle](https://github.com/saluca-labs/detection-content/tree/main/campaigns/2026-09-rsa-raw-oracle): accounting detections for RSA forgery from a raw signing oracle
 - [2026-09-laundered-vantage](https://github.com/saluca-labs/detection-content/tree/main/campaigns/2026-09-laundered-vantage): agents escalating to exploit probes via inspection services
 - [2026-09-transitive-egress](https://github.com/saluca-labs/detection-content/tree/main/campaigns/2026-09-transitive-egress): agents leaving sandboxes through allowed services
+- [2026-11-stolen-token-repo-write](https://github.com/saluca-labs/detection-content/tree/main/campaigns/2026-11-stolen-token-repo-write): stolen developer or CI tokens used to read and write GitHub repositories (paper: Bearer Authorship)
+- [2026-11-vendor-script-at-source](https://github.com/saluca-labs/detection-content/tree/main/campaigns/2026-11-vendor-script-at-source): a third-party script changed at the vendor and run with first-party trust, Optimizely November 2026 (paper: Served As Given)
 
 ## Commands (tools/)
 

@@ -1,0 +1,137 @@
+# Sigma - D1 (P0). The authorised-change join: a vendor script changed and nobody on our side
+# authorised it.
+#
+# WHY THIS IS RANKED FIRST. It watches the step the attacker cannot skip: a write to what the vendor
+# serves. It does not depend on the payload, on where the payload sends data, or on CSP. On the
+# primaries' own accounts it would have fired on the Optimizely injection (every one of the 26
+# rebuilds, the reopened archived projects, the PCI host), on Ticketmaster / Inbenta (the vendor
+# file changed with no change record on the operator's side at all), and on polyfill.io (a change
+# with no vendor publish at all).
+#
+# WHY THE JOIN, NOT EITHER HALF. The vendor's change notification fires on every legitimate publish,
+# and when the vendor lets someone act as your user (the Optimizely route, per the vendor) it names
+# your user. A served-content diff fires on every experiment. Joined against YOUR OWN change record
+# (an approved hash, or an approved publish window), what remains is "a change nobody here made".
+#
+# INPUT. Events written by hunt/vendor_script_watch.py (pack-defined logsource; field names are
+# ours). The tool does the join; this rule routes its verdicts. The webhook path is NOT assumed:
+# whether the vendor's "Snippet updated" webhook fires for a publish made through impersonation, and
+# whether the same role can delete it, is unverified (assessment claim T1), so the tool polls the
+# change history and fetches the served file itself.
+#
+# ATT&CK (inferred): T1195.002 Compromise Software Supply Chain; T1189 Drive-by Compromise.
+#
+# Ref: https://www.optimizely.com/field-notes/articles/web-experimentation-security-incident-update
+# Ref: https://blog.report-uri.com/worlds-largest-brands-infected-with-malware-via-optimizely/
+# Author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team, 2026-11-30
+
+title: Third-Party Script Changed Without An Authorised Change On Our Side
+id: 3b0f6ef4-a358-4a1a-81b6-b26ff91ab2a9
+status: experimental
+description: |
+  The vendor script our pages load changed as served, or the vendor's change history recorded a
+  publish, and no entry in our own authorised-change ledger covers it. Or the served file changed
+  with no vendor publish near it at all, which means it changed outside the vendor's control plane.
+
+  ALERT. Precision depends entirely on the ledger: every legitimate publish must be recorded by your
+  change process (an approved hash or an approved window) before or as it happens. Until that
+  discipline exists, run it as a hunt and use the misses to build the process.
+references:
+    - https://www.optimizely.com/field-notes/articles/web-experimentation-security-incident-update
+    - https://blog.report-uri.com/worlds-largest-brands-infected-with-malware-via-optimizely/
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.initial-access
+    - attack.t1195.002
+    - attack.t1189
+logsource:
+    product: third_party_script_watch
+    service: events
+    definition: |
+      Pack-defined, not a vendor log. JSON lines written by hunt/vendor_script_watch.py to
+      <state_dir>/events.jsonl. Fields: event, severity, script, url, user_agent, sha256,
+      previous_sha256, observed_at, vendor_publish_seen, actor (poll records only).
+detection:
+    selection:
+        event:
+            - 'served_change_unauthorised'
+            - 'vendor_publish_unauthorised'
+            - 'served_change_without_vendor_publish'
+    condition: selection
+falsepositives:
+    - A legitimate publish your change process did not record. This is the expected failure while
+      the ledger is new; each one is a gap in the process, not noise to suppress.
+    - The vendor changing its own loader or library code without a customer publish (a platform
+      release). Ask the vendor how those are announced, and record them as authorised windows.
+    - A CDN serving a different but legitimate build (compression variant, edge rollout); the
+      archive keeps both bodies so they can be compared.
+level: high
+---
+# D1, the monitor's own failure. A watch that cannot fetch, cannot read its ledger, or cannot parse
+# the vendor's change history is blind. "Cannot tell" must be as visible as an alert.
+title: Third-Party Script Watch Could Not Evaluate
+id: 2a184b15-a944-436a-85ae-5b91a23e00e4
+status: experimental
+description: |
+  hunt/vendor_script_watch.py exited without a verdict: a fetch failed, the ledger or the vendor
+  change file could not be read, or the vendor's response did not match the configured field
+  mapping. Until it is fixed, D1 and D4 are not running.
+
+  ALERT (operational). Also alert on the scheduler side when the job exits 2 or does not run at all;
+  a job that never starts writes nothing here.
+references:
+    - https://blog.report-uri.com/get-the-evidence-before-the-attack-just-give-us-30-seconds/
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.initial-access
+    - attack.t1195.002
+logsource:
+    product: third_party_script_watch
+    service: events
+    definition: Pack-defined. See the first rule in this file.
+detection:
+    selection:
+        event: 'cannot_tell'
+    condition: selection
+falsepositives:
+    - Vendor CDN or API outages and expired API tokens. Each is still a period with no coverage, so
+      route it to whoever owns the watch rather than suppressing it.
+level: medium
+---
+# D1, device-gated content at the file level. The tool fetches with every user agent you configure.
+# If the same URL returns different bytes to different user agents in one run, the vendor or
+# something in front of it is serving per device class. The Optimizely second stage targeted iPhones
+# and iPads; polyfill.io (2024) gated on device. This sees gating only if it happens in the served
+# file; gating inside the script's own logic is invisible to any fetch.
+title: Third-Party Script Served Differently By User Agent
+id: a6b30a35-86b2-40fa-8a56-412804d38f2d
+status: experimental
+description: |
+  In a single run, the same vendor script URL returned different content to different configured
+  user agents.
+
+  HUNT. Some vendors legitimately serve per-browser builds. Baseline which scripts do, then alert on
+  a script that starts doing it.
+references:
+    - https://sansec.io/research/polyfill-supply-chain-attack
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.initial-access
+    - attack.t1189
+    - detection.threat-hunting
+logsource:
+    product: third_party_script_watch
+    service: events
+    definition: Pack-defined. See the first rule in this file.
+detection:
+    selection:
+        event: 'served_content_differs_by_user_agent'
+    condition: selection
+falsepositives:
+    - Vendors that ship differential builds (modern versus legacy JavaScript) keyed on the user agent.
+    - A/B allocation done server-side per request rather than per user agent; this shows up as
+      flapping rather than a stable per-device split.
+level: low

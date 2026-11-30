@@ -1,0 +1,20 @@
+# CSP template 03. Payment and login pages. ENFORCING. No vendor script at all.
+#
+# Ranks: D5. Keep third-party scripts that are not part of payment off these pages entirely. The
+# vendor now says the same: keep the snippet off payment and login pages. Both primaries say card
+# fields inside a cross-origin hosted payment iframe were out of the payload's reach; Report URI:
+# "Cards entered in hosted payment iframes (Stripe, Adyen and similar) were out of its reach."
+#
+# WHAT IT STOPS (proved in Chrome 158 by tests/csp_template_test.py): a vendor script tag left on
+# the page by mistake does not run, while your own nonced inline script does.
+#
+# IMPORTANT: never put the nonce on a third-party script tag on these pages. A nonce authorises the
+# tag that carries it regardless of host.
+#
+# Placeholders:
+#   {{NONCE}}              a fresh random value per response, for your own inline scripts only
+#   {{PAYMENT_FRAME}}      the exact origin of your hosted payment fields (frame-src)
+#   {{PAYMENT_CONNECT}}    the exact origins your payment integration calls, if any; else remove
+#   {{REPORT_ENDPOINT}}    your violation report collector
+Reporting-Endpoints: csp="{{REPORT_ENDPOINT}}"
+Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-{{NONCE}}'; connect-src 'self' {{PAYMENT_CONNECT}}; frame-src {{PAYMENT_FRAME}}; img-src 'self' data:; style-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; report-uri {{REPORT_ENDPOINT}}; report-to csp

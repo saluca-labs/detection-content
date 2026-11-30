@@ -1,0 +1,214 @@
+// Vendor Script Changed At Source - Microsoft Sentinel hunting queries (KQL).
+//
+// Companion to detections/sigma/. Sigma expresses the single-event verdicts. These queries do what
+// Sigma cannot: first-seen hosts against a 30-day history, bursts across many pages, the
+// authorised-change join done in the SIEM, silence checks, and an audit of the policy text that
+// browsers actually received.
+//
+// STATUS. Written, NOT parsed by a Kusto engine, NOT run against any tenant. Treat the first run as
+// a syntax check.
+//
+// ADAPTERS. These queries read normalised inputs. Create these once (saved functions, custom tables
+// or watchlists) against your own ingestion:
+//
+//   CspReports          TimeGenerated (received), document_url, blocked_url, effective_directive,
+//                       disposition ("enforce" or "report"), original_policy, user_agent
+//   ScriptWatchEvents   TimeGenerated, event, severity, script, url, user_agent, sha256,
+//                       previous_sha256, vendor_publish_seen, actor
+//                       (hunt/vendor_script_watch.py, <state_dir>/events.jsonl)
+//   ScriptObservations  TimeGenerated, script, url, user_agent, sha256, status
+//                       (hunt/vendor_script_watch.py, <archive_dir>/<script>/observations.jsonl)
+//   AuthorisedChanges   script, sha256, from_time, to_time, approved_by, ticket  (YOUR change process)
+//   VendorScriptPages   url_prefix  (pages that carry a vendor script; watchlist)
+//   PublishedIocs       value, type  (iocs/indicators.csv, rows of type domain, refanged on load)
+//
+// CspReports MAPPING. From report-uri bodies (application/csp-report, verified field names in
+// Chrome 158 by tests/csp_template_test.py): document-uri, blocked-uri, effective-directive,
+// disposition, original-policy. From Reporting API bodies (application/reports+json, type
+// csp-violation; field names from the W3C drafts, delivery NOT observed in our test): body.documentURL,
+// body.blockedURL, body.effectiveDirective, body.disposition, body.originalPolicy, and user_agent
+// from the report envelope. report-uri carries no user agent in the body; take it from the HTTP
+// request that delivered the report.
+//
+// NOTHING HERE SEES what a changed script does inside the page, or a request to a host you allow.
+//
+// Ref: https://blog.report-uri.com/worlds-largest-brands-infected-with-malware-via-optimizely/
+// Ref: https://www.w3.org/TR/CSP3/
+// Author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team, 2026-11-30
+// Apache-2.0. Defensive use only.
+
+
+// =============================================================================================
+// Q1a - D1 (P0). Route the watch's verdicts. ALERT.
+// A change nobody on our side made, a vendor publish nobody on our side authorised, or a served
+// change with no vendor publish near it at all.
+// =============================================================================================
+ScriptWatchEvents
+| where TimeGenerated > ago(1d)
+| where event in ("served_change_unauthorised", "vendor_publish_unauthorised",
+                  "served_change_without_vendor_publish")
+| project TimeGenerated, event, script, url, user_agent, previous_sha256, sha256, vendor_publish_seen, actor
+
+
+// =============================================================================================
+// Q1b - D1 done in the SIEM, for operators who ship observations and keep the ledger as a
+// watchlist instead of running the tool's join. ALERT.
+// A served hash differs from the previous observation of the same (script, user agent) and no
+// AuthorisedChanges row pins that hash or covers that time.
+// =============================================================================================
+let Lookback = 2d;
+let Changes = ScriptObservations
+    | where TimeGenerated > ago(Lookback)
+    | sort by script asc, user_agent asc, TimeGenerated asc
+    | extend prev_sha = prev(sha256), prev_script = prev(script), prev_ua = prev(user_agent)
+    | where prev_script == script and prev_ua == user_agent and prev_sha != sha256;
+let ByHash = Changes
+    | join kind=inner (AuthorisedChanges | where isnotempty(sha256) | project script, sha256) on script, sha256
+    | project script, sha256, TimeGenerated;
+let ByWindow = Changes
+    | join kind=inner (AuthorisedChanges | where isnotempty(from_time) | project script, from_time, to_time) on script
+    | where TimeGenerated between (from_time .. to_time)
+    | project script, sha256, TimeGenerated;
+Changes
+| join kind=leftanti (union ByHash, ByWindow) on script, sha256, TimeGenerated
+| project TimeGenerated, script, user_agent, prev_sha, sha256
+
+
+// =============================================================================================
+// Q1c - D1 health. The watch has gone quiet. ALERT (operational).
+// No observation for a script in three times its expected interval means D1 and D4 are not running.
+// Also route ScriptWatchEvents where event == "cannot_tell".
+// =============================================================================================
+let ExpectedInterval = 10m;
+ScriptObservations
+| where TimeGenerated > ago(7d)
+| summarize last_seen = max(TimeGenerated) by script
+| where last_seen < ago(3 * ExpectedInterval)
+| union (ScriptWatchEvents | where TimeGenerated > ago(1d) and event == "cannot_tell"
+         | project script = "(watch)", last_seen = TimeGenerated)
+
+
+// =============================================================================================
+// Q2a - D2 (P1). Enforced script-src block naming a host not seen in the previous 30 days. ALERT
+// once the allowlist has settled. A second stage on an outside host looks exactly like this when
+// the policy has no 'strict-dynamic'.
+// =============================================================================================
+let History = 30d;
+let Recent = 1h;
+let Script = CspReports
+    | where effective_directive in ("script-src", "script-src-elem")
+    | where disposition == "enforce"
+    | where blocked_url !in ("inline", "eval", "wasm-eval", "trusted-types-policy", "trusted-types-sink")
+    | where blocked_url !startswith "chrome-extension://" and blocked_url !startswith "moz-extension://"
+        and blocked_url !startswith "safari-web-extension://"
+    | extend blocked_host = tostring(parse_url(blocked_url).Host);
+let Known = Script
+    | where TimeGenerated between (ago(History) .. ago(Recent))
+    | distinct blocked_host;
+Script
+| where TimeGenerated > ago(Recent)
+| join kind=leftanti Known on blocked_host
+| summarize first_seen = min(TimeGenerated), reports = count(), pages = dcount(document_url),
+            agents = dcount(user_agent), sample_page = any(document_url) by blocked_host
+
+
+// =============================================================================================
+// Q2b - D2, the eval path. Pages that start reporting blocked eval. HUNT.
+// Report URI: the payload's inline fallback "ran through eval" where 'unsafe-eval' was allowed.
+// =============================================================================================
+let History = 30d;
+let Recent = 1d;
+let Evals = CspReports
+    | where effective_directive == "script-src" and blocked_url == "eval"
+    | extend page = tostring(parse_url(document_url).Path);
+Evals
+| where TimeGenerated > ago(Recent)
+| join kind=leftanti (Evals | where TimeGenerated between (ago(History) .. ago(Recent)) | distinct page) on page
+| summarize first_seen = min(TimeGenerated), reports = count(), dispositions = make_set(disposition) by page
+
+
+// =============================================================================================
+// Q3a - D3 (P2). Enforced outbound block to a host not seen in the previous 30 days. ALERT.
+// Every fetch directive the templates set, not connect-src alone.
+// =============================================================================================
+let History = 30d;
+let Recent = 1h;
+let Outbound = CspReports
+    | where effective_directive in ("connect-src", "img-src", "default-src", "media-src", "font-src",
+                                    "frame-src", "worker-src", "manifest-src")
+    | where disposition == "enforce"
+    | where blocked_url !in ("data", "blob")
+    | where blocked_url !startswith "chrome-extension://" and blocked_url !startswith "moz-extension://"
+        and blocked_url !startswith "safari-web-extension://"
+    | extend blocked_host = tostring(parse_url(blocked_url).Host);
+Outbound
+| where TimeGenerated > ago(Recent)
+| join kind=leftanti (Outbound | where TimeGenerated between (ago(History) .. ago(Recent)) | distinct blocked_host) on blocked_host
+| summarize first_seen = min(TimeGenerated), reports = count(), directives = make_set(effective_directive),
+            pages = dcount(document_url), agents = dcount(user_agent) by blocked_host
+
+
+// =============================================================================================
+// Q3b - D2 and D3. One blocked host reported from many distinct pages in a short window. ALERT.
+// A vendor script runs on every page that carries it, so a change to it shows up everywhere at
+// once; an extension shows up on few pages from few users. Thresholds are illustrative; baseline.
+// =============================================================================================
+let Window = 30m;
+let MinPages = 20;
+let MinAgents = 5;
+CspReports
+| where TimeGenerated > ago(1d)
+| where disposition == "enforce"
+| extend blocked_host = tostring(parse_url(blocked_url).Host)
+| where isnotempty(blocked_host)
+| summarize pages = dcount(document_url), agents = dcount(user_agent), directives = make_set(effective_directive)
+    by blocked_host, bin(TimeGenerated, Window)
+| where pages >= MinPages and agents >= MinAgents
+
+
+// =============================================================================================
+// Q4 - Report stream silence. ALERT (operational).
+// Reports are best effort and a quiet stream may mean nothing is wrong, or that the collector is
+// broken. Hours with zero reports after a week that always had some is a broken signal, not a
+// clean one.
+// =============================================================================================
+let Baseline = CspReports
+    | where TimeGenerated between (ago(8d) .. ago(1d))
+    | summarize per_hour = count() by bin(TimeGenerated, 1h)
+    | summarize min_hourly = min(per_hour), hours = count();
+CspReports
+| where TimeGenerated > ago(6h)
+| summarize recent = count()
+| extend k = 1
+| join kind=inner (Baseline | extend k = 1) on k
+| where hours >= 150 and min_hourly > 0 and recent == 0
+
+
+// =============================================================================================
+// Q5 - Policy as received. HUNT, and a configuration audit.
+// Reports carry the policy the browser enforced. Pages that carry a vendor script and serve a
+// policy with 'strict-dynamic' (the host allowlist is ignored, harness T2), 'unsafe-eval' (harness
+// T3) or no default-src (harness T4) are pages where D2 or D3 cannot fire as designed.
+// =============================================================================================
+let Prefixes = toscalar(VendorScriptPages | summarize make_set(url_prefix));
+CspReports
+| where TimeGenerated > ago(7d)
+| mv-apply p = Prefixes to typeof(string) on (where document_url startswith p | take 1)
+| extend strict_dynamic = original_policy has "'strict-dynamic'",
+         unsafe_eval = original_policy has "'unsafe-eval'",
+         no_default_src = original_policy !has "default-src"
+| where strict_dynamic or unsafe_eval or no_default_src
+| summarize pages = dcount(document_url), sample = any(document_url)
+    by strict_dynamic, unsafe_eval, no_default_src, disposition
+
+
+// =============================================================================================
+// Q6 - Published indicators, retrospective only. LEAST DURABLE. ALERT for 13-17 Nov 2026.
+// PublishedIocs: the domain rows of iocs/indicators.csv, refanged ("[.]" to ".") on load.
+// =============================================================================================
+let Iocs = PublishedIocs | where type == "domain" | project ioc = value;
+CspReports
+| where TimeGenerated between (datetime(2026-11-13) .. datetime(2026-11-18))
+| extend blocked_host = tostring(parse_url(blocked_url).Host)
+| join kind=inner (Iocs) on $left.blocked_host == $right.ioc
+| project TimeGenerated, document_url, blocked_url, effective_directive, disposition

@@ -1,0 +1,152 @@
+# Sigma - D2 (P1). An enforcing script-src blocked something on a page that carries a vendor script.
+#
+# WHY. Report URI measured 256 hosts that served the Optimizely payload: "What separated the 24
+# protected sites from the rest was a restrictive script-src." A blocked script load is the browser
+# telling you a script on the page tried to bring in code from a host you did not list. With
+# template csp/02 (no 'strict-dynamic', no 'unsafe-eval') that is exactly a second stage.
+#
+# WHAT IT CANNOT SEE. A policy with 'strict-dynamic' never produces this report for a script inserted
+# by a nonced loader, because the load is allowed (CSP3 8.2; harness test T2, Chrome 158). A change
+# inside the vendor file that stays on allowed hosts produces nothing. The in-page wallet-address
+# swap produces nothing.
+#
+# INPUT. Violation reports normalised to the pack's flat schema (see README, "Violation report
+# schema"): report-uri bodies (application/csp-report) and Reporting API bodies
+# (application/reports+json, type csp-violation) mapped to one set of field names. The field names
+# below are ours, not either format's.
+#
+# ATT&CK (inferred): T1059.007 JavaScript; T1189 Drive-by Compromise.
+#
+# Ref: https://blog.report-uri.com/worlds-largest-brands-infected-with-malware-via-optimizely/
+# Ref: https://www.w3.org/TR/CSP3/
+# Author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team, 2026-11-30
+
+title: Enforced CSP Blocked An External Script On A Vendor-Script Page
+id: 3355359c-9dcc-49d8-931c-fd36626e55a4
+status: experimental
+description: |
+  An enforcing Content-Security-Policy blocked a script load (script-src or script-src-elem) from a
+  host the policy does not list.
+
+  ALERT once the report-only period is over and the allowlist is settled; the strongest form is a
+  blocked host never seen before (KQL Q2a, SPL S2a). HUNT during rollout.
+references:
+    - https://blog.report-uri.com/worlds-largest-brands-infected-with-malware-via-optimizely/
+    - https://www.w3.org/TR/CSP3/
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.execution
+    - attack.t1059.007
+    - attack.initial-access
+    - attack.t1189
+logsource:
+    product: csp
+    service: violation_report
+    definition: |
+      Pack-defined normalisation of browser CSP violation reports. Fields: document_url,
+      blocked_url, effective_directive, disposition (enforce or report), original_policy,
+      user_agent, received_at.
+detection:
+    selection:
+        effective_directive:
+            - 'script-src'
+            - 'script-src-elem'
+        disposition: 'enforce'
+    filter_main_keywords:
+        blocked_url:
+            - 'inline'
+            - 'eval'
+            - 'wasm-eval'
+            - 'trusted-types-policy'
+            - 'trusted-types-sink'
+    filter_optional_browser_extensions:
+        blocked_url|startswith:
+            - 'chrome-extension://'
+            - 'moz-extension://'
+            - 'safari-web-extension://'
+    condition: selection and not 1 of filter_main_* and not 1 of filter_optional_*
+falsepositives:
+    - Browser extensions and injected toolbars that insert scripts; the optional filter covers the
+      ones that report their own scheme. Others appear as a long tail of hosts seen from few users.
+    - A vendor adding a legitimate new host. Expect it after vendor releases; it is the case for the
+      report-only period and for a documented change to the allowlist.
+    - Translation, accessibility and corporate proxy software that rewrites pages.
+level: medium
+---
+# D2, the eval path. Report URI: the payload's "inline-fallback version ran through eval even where
+# track.js was blocked." With template csp/02 (no 'unsafe-eval') the browser blocks eval and reports
+# it with blocked_url 'eval' (harness test T3 and the template test, Chrome 158).
+title: CSP Blocked Eval On A Vendor-Script Page
+id: 2eb282b5-60a3-4e44-9ce9-1a33696c005e
+status: experimental
+description: |
+  A script on the page tried to turn a string into code (eval, Function, string timers) and the
+  policy, which does not allow 'unsafe-eval', blocked or reported it.
+
+  HUNT. Some vendor features legitimately use eval. Whether the vendor's documentation ever required
+  'unsafe-eval' is unverified (assessment claim T3); find out which of your vendor features need it
+  before you treat this as an alert. A page that never reported eval and starts to is the signal.
+references:
+    - https://blog.report-uri.com/worlds-largest-brands-infected-with-malware-via-optimizely/
+    - https://www.w3.org/TR/CSP3/
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.execution
+    - attack.t1059.007
+    - detection.threat-hunting
+logsource:
+    product: csp
+    service: violation_report
+    definition: Pack-defined normalisation. See the first rule in this file.
+detection:
+    selection:
+        effective_directive: 'script-src'
+        blocked_url: 'eval'
+    condition: selection
+falsepositives:
+    - Vendor features built on eval or new Function (some experimentation audience conditions,
+      template engines, older tag managers).
+    - Browser extensions running code in the page context.
+level: low
+---
+# D2 in report-only. The same signal while you build the allowlist from template csp/01. Nothing is
+# blocked, so this is a hunt by definition: the vendor's own login page shows the failure mode of
+# stopping here ("that policy was in report-only mode, so the code was served").
+title: Report-Only CSP Would Have Blocked An External Script
+id: 0f7f6165-1435-4ad2-9fc5-e52c290c03ae
+status: experimental
+description: |
+  A report-only policy recorded a script load from a host it does not list. Nothing was blocked.
+
+  HUNT. Use it to build the allowlist for template csp/02, then move to enforcing. A host that
+  appears after the allowlist settled deserves the same attention as the enforcing rule.
+references:
+    - https://www.optimizely.com/field-notes/articles/web-experimentation-security-incident-update
+author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team
+date: 2026-11-30
+tags:
+    - attack.execution
+    - attack.t1059.007
+    - detection.threat-hunting
+logsource:
+    product: csp
+    service: violation_report
+    definition: Pack-defined normalisation. See the first rule in this file.
+detection:
+    selection:
+        effective_directive:
+            - 'script-src'
+            - 'script-src-elem'
+        disposition: 'report'
+    filter_main_keywords:
+        blocked_url:
+            - 'inline'
+            - 'eval'
+            - 'wasm-eval'
+    condition: selection and not 1 of filter_main_*
+falsepositives:
+    - Every legitimate script host you have not listed yet. That is the purpose of the report-only
+      period.
+level: informational

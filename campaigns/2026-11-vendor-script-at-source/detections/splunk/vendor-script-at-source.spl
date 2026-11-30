@@ -1,0 +1,116 @@
+``` Vendor Script Changed At Source - Splunk searches (SPL).
+
+Companion to detections/sigma/ and detections/kql/. Same queries, same numbering (S1a = Q1a).
+
+STATUS. Written, NOT parsed by a Splunk engine, NOT run against any index.
+
+ADAPTERS. Define these macros and lookups once against your own ingestion:
+
+  `csp_reports`           received time as _time, document_url, blocked_url, effective_directive,
+                          disposition ("enforce" or "report"), original_policy, user_agent
+  `script_watch_events`   hunt/vendor_script_watch.py events.jsonl: event, severity, script, url,
+                          user_agent, sha256, previous_sha256, vendor_publish_seen, actor
+  `script_observations`   hunt/vendor_script_watch.py observations.jsonl: script, url, user_agent,
+                          sha256, status
+  authorised_changes.csv  script, sha256, from_epoch, to_epoch, approved_by, ticket (YOUR process)
+  vendor_script_pages.csv url_prefix
+  published_iocs.csv      value, type (iocs/indicators.csv domain rows, refanged on load)
+
+Field mapping from the two report formats is in the KQL header and the README.
+
+Ref: https://blog.report-uri.com/worlds-largest-brands-infected-with-malware-via-optimizely/
+Ref: https://www.w3.org/TR/CSP3/
+Author: Cristian Ruvalcaba and the Saluca Agentic AI Research Team, 2026-11-30
+Apache-2.0. Defensive use only. ```
+
+
+``` S1a - D1 (P0). Route the watch's verdicts. ALERT. ```
+`script_watch_events` earliest=-1d
+| search event IN ("served_change_unauthorised", "vendor_publish_unauthorised", "served_change_without_vendor_publish")
+| table _time event script url user_agent previous_sha256 sha256 vendor_publish_seen actor
+
+
+``` S1b - D1 done in Splunk from observations plus the ledger lookup. ALERT.
+A served hash differs from the previous observation of the same (script, user agent), and no
+ledger row pins that hash or covers that time. ```
+`script_observations` earliest=-2d
+| sort 0 script user_agent _time
+| streamstats current=f window=1 last(sha256) AS prev_sha BY script user_agent
+| where isnotnull(prev_sha) AND prev_sha!=sha256
+| lookup authorised_changes.csv script sha256 OUTPUT approved_by AS by_hash
+| join type=left max=0 script
+    [| inputlookup authorised_changes.csv | where isnotnull(from_epoch) | fields script from_epoch to_epoch approved_by]
+| eval in_window=if(_time>=from_epoch AND _time<=to_epoch, 1, 0)
+| stats max(in_window) AS covered values(by_hash) AS by_hash BY _time script user_agent prev_sha sha256
+| where covered=0 AND isnull(by_hash)
+
+
+``` S1c - D1 health. The watch has gone quiet, or said it cannot tell. ALERT (operational). ```
+`script_observations` earliest=-7d
+| stats max(_time) AS last_seen BY script
+| where last_seen < relative_time(now(), "-30m")
+| append [ search `script_watch_events` earliest=-1d event="cannot_tell" | eval script="(watch)" | stats max(_time) AS last_seen BY script ]
+
+
+``` S2a - D2 (P1). Enforced script-src block naming a host not seen in the previous 30 days. ALERT. ```
+`csp_reports` earliest=-30d effective_directive IN ("script-src", "script-src-elem") disposition="enforce"
+    NOT blocked_url IN ("inline", "eval", "wasm-eval", "trusted-types-policy", "trusted-types-sink")
+    NOT blocked_url IN ("chrome-extension://*", "moz-extension://*", "safari-web-extension://*")
+| rex field=blocked_url "^[a-z]+://(?<blocked_host>[^/:]+)"
+| stats min(_time) AS first_seen count AS reports dc(document_url) AS pages dc(user_agent) AS agents BY blocked_host
+| where first_seen >= relative_time(now(), "-1h")
+
+
+``` S2b - D2, the eval path. Pages that start reporting blocked eval. HUNT. ```
+`csp_reports` earliest=-30d effective_directive="script-src" blocked_url="eval"
+| rex field=document_url "^[a-z]+://[^/]+(?<page>/[^?#]*)"
+| stats min(_time) AS first_seen count AS reports values(disposition) AS dispositions BY page
+| where first_seen >= relative_time(now(), "-1d")
+
+
+``` S3a - D3 (P2). Enforced outbound block to a host not seen in the previous 30 days. ALERT.
+Every fetch directive the templates set, not connect-src alone. ```
+`csp_reports` earliest=-30d disposition="enforce"
+    effective_directive IN ("connect-src", "img-src", "default-src", "media-src", "font-src", "frame-src", "worker-src", "manifest-src")
+    NOT blocked_url IN ("data", "blob", "chrome-extension://*", "moz-extension://*", "safari-web-extension://*")
+| rex field=blocked_url "^[a-z]+://(?<blocked_host>[^/:]+)"
+| stats min(_time) AS first_seen count AS reports values(effective_directive) AS directives dc(document_url) AS pages dc(user_agent) AS agents BY blocked_host
+| where first_seen >= relative_time(now(), "-1h")
+
+
+``` S3b - D2 and D3. One blocked host from many distinct pages in a short window. ALERT.
+Thresholds are illustrative; baseline them. ```
+`csp_reports` earliest=-1d disposition="enforce"
+| rex field=blocked_url "^[a-z]+://(?<blocked_host>[^/:]+)"
+| where isnotnull(blocked_host)
+| bin _time span=30m
+| stats dc(document_url) AS pages dc(user_agent) AS agents values(effective_directive) AS directives BY _time blocked_host
+| where pages >= 20 AND agents >= 5
+
+
+``` S4 - Report stream silence. ALERT (operational). A quiet collector is a broken signal, not a clean one. ```
+`csp_reports` earliest=-8d latest=-1d
+| timechart span=1h count
+| stats min(count) AS min_hourly count AS hours
+| appendcols [ search `csp_reports` earliest=-6h | stats count AS recent ]
+| where hours >= 150 AND min_hourly > 0 AND recent = 0
+
+
+``` S5 - Policy as received, on pages that carry a vendor script. HUNT and configuration audit.
+'strict-dynamic' (harness T2), 'unsafe-eval' (T3) or no default-src (T4) mean D2 or D3 cannot fire
+as designed on that page. ```
+`csp_reports` earliest=-7d
+    [| inputlookup vendor_script_pages.csv | eval document_url=url_prefix."*" | fields document_url]
+| eval strict_dynamic=if(like(original_policy, "%'strict-dynamic'%"), 1, 0),
+       unsafe_eval=if(like(original_policy, "%'unsafe-eval'%"), 1, 0),
+       no_default_src=if(like(original_policy, "%default-src%"), 0, 1)
+| where strict_dynamic=1 OR unsafe_eval=1 OR no_default_src=1
+| stats dc(document_url) AS pages values(document_url) AS sample BY strict_dynamic unsafe_eval no_default_src disposition
+
+
+``` S6 - Published indicators, retrospective only. LEAST DURABLE. ALERT for 13-17 Nov 2026. ```
+`csp_reports` earliest="11/13/2026:00:00:00" latest="11/18/2026:00:00:00"
+| rex field=blocked_url "^[a-z]+://(?<blocked_host>[^/:]+)"
+| lookup published_iocs.csv value AS blocked_host OUTPUT type AS ioc_type
+| where ioc_type="domain"
+| table _time document_url blocked_url effective_directive disposition
