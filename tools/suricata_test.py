@@ -71,8 +71,11 @@ def check_load(campaign: str) -> None:
     for f in sorted(glob.glob(os.path.join(campaign, "detections", "suricata", "*.rules"))):
         name = os.path.relpath(f, ROOT)
         expected = count_rules(f)
-        r = docker(["-T", "-v", "-S", "/r/" + os.path.basename(f), "-l", "/tmp"],
-                   {os.path.dirname(f): "/r:ro"})
+        # Suricata needs a writable log directory. Give it a real host temp dir mounted at
+        # /logs rather than relying on the container's /tmp (bandit B108).
+        with tempfile.TemporaryDirectory(prefix="suricata-load-") as logdir:
+            r = docker(["-T", "-v", "-S", "/r/" + os.path.basename(f), "-l", "/logs"],
+                       {os.path.dirname(f): "/r:ro", logdir: "/logs"})
         out = r.stdout + r.stderr
         m = re.search(r"(\d+) rules successfully loaded, (\d+) rules failed", out)
         errors = [ln for ln in out.splitlines() if ln.startswith("E:")]

@@ -67,7 +67,23 @@ def token() -> str:
     return m.group(1).strip()
 
 
+def _https_only_opener() -> urllib.request.OpenerDirector:
+    """An opener that can only speak HTTPS. No FileHandler, no FTPHandler, no plain HTTPHandler,
+    so a file:, ftp: or http: URL (including one reached by redirect) fails with URLError
+    instead of being opened. Bandit B310 asks for exactly this."""
+    opener = urllib.request.OpenerDirector()
+    # UnknownHandler is what turns a scheme with no handler into URLError("unknown url type").
+    # Without it OpenerDirector returns None for file: and the caller crashes instead of refusing.
+    for h in (urllib.request.UnknownHandler(), urllib.request.HTTPSHandler(),
+              urllib.request.HTTPRedirectHandler(), urllib.request.HTTPDefaultErrorHandler(),
+              urllib.request.HTTPErrorProcessor()):
+        opener.add_handler(h)
+    return opener
+
+
 def call(method: str, url: str, tok: str, payload=None, raw: bytes | None = None):
+    if not url.startswith("https://"):
+        sys.exit("refusing non-https URL: %s" % url.split("?")[0])
     headers = {"Authorization": "Bearer " + tok, "User-Agent": "saluca-detection-content"}
     data = raw
     if payload is not None:
@@ -77,7 +93,7 @@ def call(method: str, url: str, tok: str, payload=None, raw: bytes | None = None
         headers["Content-Type"] = "application/octet-stream"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=300) as r:
+        with _https_only_opener().open(req, timeout=300) as r:
             body = r.read()
             return json.loads(body) if body else {}
     except urllib.error.HTTPError as e:
