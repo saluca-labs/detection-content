@@ -589,7 +589,9 @@ class Cli(unittest.TestCase):
         # Guard the tool's promise: it searches and reads, it never submits a scan or sends a probe.
         with open(MODULE, encoding="utf-8") as fh:
             src = fh.read()
-        self.assertEqual(src.count("urlopen("), 1, "exactly one network call site")
+        # The single call site goes through the HTTPS-only opener (bandit B310, 2026-11-30).
+        self.assertEqual(src.count("_https_only_opener().open("), 1, "exactly one network call site")
+        self.assertEqual(src.count("urlopen("), 0, "no unrestricted urlopen")
         for forbidden in (r"/submit/", r"method=\"POST\"", r"method='POST'", r"\.post\(", r"open\([^)]*['\"]w['\"]"):
             self.assertIsNone(re.search(forbidden, src), "public_scan_search.py must stay read-only: %s" % forbidden)
 
